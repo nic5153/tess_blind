@@ -61,6 +61,8 @@ export NPROC=${NPROC:-4}
 # The light-curve merge runs as a single task (collect_phot.py).
 export COPY_PHOT_ARRAY=${COPY_PHOT_ARRAY:-0-0}
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+# Print Python progress immediately (output piped into logs is otherwise buffered).
+export PYTHONUNBUFFERED=1
 
 # ---- upstream processing knobs (defaults shown) -------------------------------
 # SLICE_SIZE=auto        frames per slice; auto = round(N_halforbit/450) like HPCC

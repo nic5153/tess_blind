@@ -50,6 +50,8 @@ export PURGE_IMAGES=${PURGE_IMAGES:-1}
 # Workers per job: the job's CPU count inside SLURM, else a modest default.
 export NPROC=${SLURM_CPUS_PER_TASK:-${NPROC:-8}}
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+# Print Python progress immediately (output piped into logs is otherwise buffered).
+export PYTHONUNBUFFERED=1
 
 # Python environment: your existing conda env "nmcclur" (needs photutils >= 2.0,
 # astropy, scipy, astroquery, tess-point). Set TESS_CONDA_ENV to use another one.
