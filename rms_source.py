@@ -44,6 +44,22 @@ MAX_RMS_MEDIAN = env_float("RMS_SOURCE_MAX_MEDIAN", 1.0e5)
 MAX_RMS_P99 = env_float("RMS_SOURCE_MAX_P99", 1.0e8)
 MAX_RMS_OVER_MEDIAN = env_float("RMS_SOURCE_MAX_OVER_MEDIAN", 1.0e5)
 MIN_FINITE_FRACTION = env_float("RMS_SOURCE_MIN_FINITE_FRACTION", 0.5)
+# Which pixel the 5x significance test reads in each day's RMS image:
+#   centroid (default) the pixel containing the source's DAOStarFinder centroid
+#   legacy             round(col), round(row) of the catalog position
+# Catalog positions are centroids minus 0.5 (do_photutils_extract.py), so the
+# legacy pixel is often next to the source's peak; on the sharp TESS PSF that
+# can drop a real one-day transient below 5x. Example, sector 102 cam3-ccd3
+# day 4130 flare: 839 at the legacy pixel (4.2x the other days) vs 1645 at its
+# centroid pixel (9.2x). Both modes read the same pixel on every day.
+RMS_SAMPLE = os.environ.get("RMS_SOURCE_SAMPLE", "centroid")
+
+
+def sample_rms(curfits, col, row):
+    """RMS value of a transposed RMS image (indexed [col, row]) at a source."""
+    if RMS_SAMPLE == "legacy":
+        return curfits[int(round(col)), int(round(row))]
+    return curfits[int(round(col + 0.5)), int(round(row + 0.5))]
 
 def outcat_to_fits(outcat_file):
     outcat_path = Path(outcat_file)
@@ -155,7 +171,7 @@ for rms in rmsfiles:
         significant = True
         srcmeasinrms = np.zeros(len(tsvfiles))
         for rmsno,(orms,curfits) in enumerate(zip(rmsfiles,fitsrms)):
-            srcmeasinrms[rmsno] = curfits[icol,irow]
+            srcmeasinrms[rmsno] = sample_rms(curfits, src['col'], src['row'])
             if np.array_equal(orms,rms):
                 continue
             if ((((src['col'] - orms['col'])**2 + (src['row'] - orms['row'])**2) < minsep**2).any()):

@@ -60,13 +60,6 @@ orbit_dir = os.path.dirname(slice_dir)
 ccd_dir = os.path.dirname(orbit_dir)
 photfile = args.photfile or os.path.join(orbit_dir, "phot.data")
 
-# PHOT_RESUME=1 (orbit_pipeline resume): keep a slice already measured.
-done_files = [os.path.join(slice_dir, sub, "lc_combined.tsv")
-              for sub in (args.lcdir, os.path.join("bkg_phot", args.lcdir))]
-if os.environ.get("PHOT_RESUME") == "1" and all(os.path.exists(p) for p in done_files):
-    print(f"phot_slice: {slice_dir} already measured; skipping (PHOT_RESUME=1)")
-    raise SystemExit(0)
-
 names, xs, ys = [], [], []
 with open(photfile) as f:
     for line in f:
@@ -80,6 +73,22 @@ if not names:
     print(f"No sources in {photfile}; nothing to do")
     raise SystemExit(0)
 xs, ys = np.array(xs), np.array(ys)
+
+
+def measured_names(path):
+    with open(path) as f:
+        return {line.split(" ", 1)[0] for line in f if line.strip()}
+
+
+# PHOT_RESUME=1 (orbit_pipeline resume): keep a slice already measured for
+# every current candidate; re-measure it if phot.data gained candidates since.
+done_files = [os.path.join(slice_dir, sub, "lc_combined.tsv")
+              for sub in (args.lcdir, os.path.join("bkg_phot", args.lcdir))]
+if os.environ.get("PHOT_RESUME") == "1" and all(os.path.exists(p) for p in done_files):
+    if all(set(names) <= measured_names(p) for p in done_files):
+        print(f"phot_slice: {slice_dir} already measured; skipping (PHOT_RESUME=1)")
+        raise SystemExit(0)
+    print(f"phot_slice: {slice_dir} lacks some current candidates; re-measuring")
 
 with fits.open(os.path.join(ccd_dir, "ref_epsf.fits")) as hdul:
     epsf_cube = np.array(hdul[0].data, dtype=float)
