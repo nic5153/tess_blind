@@ -1,0 +1,91 @@
+TESS BLIND TRANSIENT SEARCH - QUICK START
+==========================================
+Branch: hpcc-local-layout (runs locally on Linux/WSL and on TTU HPCC).
+More detail: flow_readme.txt. Settings: setup_vars_local.sh / setup_vars_hpcc.sh.
+
+
+FLOW
+----
+MAST TICA FFIs
+  |
+  |  UPSTREAM  (upstream/tica_upstream.sh, one CCD at a time)
+  |    manifest   list frames, split into half-orbits (o1a o1b o2a o2b) and slices
+  |    reference  ref.fits (median of 20 quiet frames) + PSF models (ref_epsf.fits)
+  |    slices     download -> align -> subtract -> images.tar   (raw FFIs deleted)
+  |    finalize   rms_list_tica: frames allowed in RMS images (bad frames excluded)
+  v
+DATA_DIR/s0102/cam3-ccd3/...
+  |
+  |  ORBIT PIPELINE  (orbit_pipeline.sbatch, one half-orbit at a time)
+  |    1 daily RMS images            make_rms.py
+  |    2 sources + candidates        do_photutils_extract.py, rms_source.py -> phot.data
+  |    3 PSF photometry + merge      phot_slice.py, collect_phot.py -> lc/lc_*.txt
+  |    4 sort / de-duplicate light curves
+  |    5 plots                       complicatedplot.py -> single/ multiple/ flag/
+  |    6 export                      multiple_candidates.csv / .html
+  |    save results/<orbit>/, then delete that orbit's images.tar (PURGE_IMAGES=1)
+  v
+WORK_DIR/sector102/results/<orbit>/{multiple,single,flag}/   <- look here
+
+
+LOCAL (Pop!_OS laptop, or WSL on the Windows PC)
+-----
+One time:
+  conda create -n tess -c conda-forge python=3.12 astropy photutils astroquery scipy numpy pandas matplotlib tqdm
+  conda activate tess && pip install tess-point
+
+Every session (from the repository folder):
+  source setup_vars_local.sh          # data in ~/tess_blind_data (WSL: /mnt/d/tess_blind_data)
+  export NPROC=8                      # optional: more workers (~0.5 GB RAM each)
+
+Quick test (3 slices only; "incomplete orbit" at the end is expected):
+  MAX_SLICES=3 bash upstream/tica_upstream.sh 102 3 3 o1a
+
+Whole sector for one CCD (each half-orbit: upstream -> pipeline -> purge):
+  bash run_sector_local.sh 102 3 3            # sector cam ccd
+  bash run_sector_local.sh 102 3              # all 4 CCDs of camera 3 (~200 GB peak)
+
+Step by step:
+  bash upstream/tica_upstream.sh 102 3 3 o1a
+  cd $WORK_DIR && bash $TESS_CODE_DIR/orbit_pipeline.sbatch 102 o1a
+
+Re-plot already processed orbits (no re-download):
+  bash reanalyze_orbit.sh 102 o1a o1b
+
+
+HPCC (TTU nocona)
+----
+One time:   code in /work/TESS/phot_updated (git clone), conda env "nmcclur"
+Every session:
+  cd /work/TESS/phot_updated && git pull && source setup_vars_hpcc.sh
+  # data in /lustre/work/nimcclur/tess_blind_data
+
+Submit (preview first with --dry-run):
+  bash run_sector_hpcc.sh --sector 102 --dry-run
+  bash run_sector_hpcc.sh --sector 102 --parallel 8           # all 16 CCDs, 8 at a time
+  bash run_sector_hpcc.sh --sector 102 --cam 3 --ccd 3        # one CCD
+  bash run_sector_hpcc.sh --sector 102 --orbit o1b,o2a        # some half-orbits
+
+Monitor / manage:
+  squeue -u nimcclur
+  ls /lustre/work/nimcclur/tess_blind_data/photometry/logs
+  lfs quota -h -u nimcclur /lustre/work           # space AND file count
+  scancel <jobid>
+
+Resume a half-orbit whose photometry was interrupted (keeps finished slices):
+  cd $WORK_DIR && PHOT_RESUME=1 sbatch --output=$LOG_DIR/%x.o%j --error=$LOG_DIR/%x.e%j \
+      $TESS_CODE_DIR/orbit_pipeline.sbatch 102 o1a
+
+
+USEFUL SETTINGS (put in front of a command or export)
+---------------
+TESS_LOCAL_ROOT=/path   local: put all data somewhere else (set before sourcing)
+NPROC=8                 workers per job (local) / per CCD
+PURGE_IMAGES=0          keep difference images after analysis (uses much more disk)
+MAX_SLICES=3            process only the first N slices (testing)
+FORCE=1                 redo slices that are already finished
+COMPRESS_Q=4            lossy fpack test; writes a separate tica_q4/ + photometry_q4/ tree
+SUB_MODE=adjacent       subtract the neighbouring frame instead of the reference
+PHOT_RESUME=1           pipeline: measure only slices without photometry, then merge
+
+Disk: ~50 GB per CCD per half-orbit (200-s cadence) while it is processed.
