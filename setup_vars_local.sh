@@ -1,33 +1,49 @@
 #!/usr/bin/env bash
-# Local (WSL) replacement for ~/setup_vars.sh on HPCC. Source it before running
-# anything:   source setup_vars_local.sh
+# Local replacement for ~/setup_vars.sh on HPCC, for any Linux machine (Pop!_OS,
+# Ubuntu, WSL on Windows). Source it before running anything:
 #
-#   DATA_DIR      upstream products (the HPCC ISIS data directory's role)
-#   WORK_DIR      role of /home/nimcclur/work/TESS/photometry (sector*/ outputs);
-#                 run orbit_pipeline.sbatch from here
-#   TESS_CODE_DIR this repository (scripts are called from here, not copied)
+#   source setup_vars_local.sh
 #
-# It also puts local_slurm/ (sbatch/squeue stand-ins) first on PATH and selects
-# the Python photometry (PHOT_BACKEND=python) in place of ISIS phot2.
+#   TESS_LOCAL_ROOT  one folder holding everything (like tess_blind_data on HPCC):
+#                    set it before sourcing to use an external drive, e.g.
+#                    export TESS_LOCAL_ROOT=/media/$USER/MyDrive/tess_blind_data
+#                    Default: /mnt/d/tess_blind_data on WSL (the D: drive),
+#                    otherwise ~/tess_blind_data.
+#   DATA_DIR      = $TESS_LOCAL_ROOT/tica        upstream products
+#   WORK_DIR      = $TESS_LOCAL_ROOT/photometry  sector*/ outputs; run
+#                                                orbit_pipeline.sbatch from here
+#   RAW_CACHE     = $TESS_LOCAL_ROOT/raw_cache   downloads (deleted per slice)
+#   TESS_CODE_DIR = this repository (scripts are called from here, not copied)
+#
+# It also puts local_slurm/ (sbatch/squeue stand-ins) first on PATH, selects the
+# Python photometry (PHOT_BACKEND=python) in place of ISIS phot2, and activates
+# the conda env TESS_CONDA_ENV (default "tess").
 
-TESS_CODE_DIR=${TESS_CODE_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}
-export TESS_CODE_DIR
-export SETUP_VARS=${SETUP_VARS:-$TESS_CODE_DIR/setup_vars_local.sh}
-export TESS_LOCAL_ROOT=${TESS_LOCAL_ROOT:-/mnt/d/tess_blind_data}
+export TESS_CODE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export SETUP_VARS="$TESS_CODE_DIR/setup_vars_local.sh"
+if [[ -z "${TESS_LOCAL_ROOT:-}" ]]; then
+    if grep -qi microsoft /proc/version 2>/dev/null && [[ -d /mnt/d ]]; then
+        TESS_LOCAL_ROOT=/mnt/d/tess_blind_data      # WSL: the Windows D: drive
+    else
+        TESS_LOCAL_ROOT=$HOME/tess_blind_data
+    fi
+fi
+export TESS_LOCAL_ROOT
 
-# Separate trees per compression setting, so lossless and lossy runs can be
-# compared side by side (tica/ + photometry/ vs tica_q4/ + photometry_q4/).
+# All paths come from TESS_LOCAL_ROOT (values left over in the shell from
+# another setup file are overwritten). Separate trees per compression setting,
+# so lossless and lossy runs can be compared (tica/ + photometry/ vs tica_q4/ + ...).
 suffix=${COMPRESS_Q:+_q${COMPRESS_Q}}
-export DATA_DIR=${DATA_DIR:-$TESS_LOCAL_ROOT/tica$suffix}
-export WORK_DIR=${WORK_DIR:-$TESS_LOCAL_ROOT/photometry$suffix}
+export DATA_DIR="$TESS_LOCAL_ROOT/tica$suffix"
+export WORK_DIR="$TESS_LOCAL_ROOT/photometry$suffix"
 unset suffix
-export LOG_DIR=${LOG_DIR:-$WORK_DIR/logs}
-export RAW_CACHE=${RAW_CACHE:-$TESS_LOCAL_ROOT/raw_cache}
+export LOG_DIR="$WORK_DIR/logs"
+export RAW_CACHE="$TESS_LOCAL_ROOT/raw_cache"
 export TICA_URL=${TICA_URL:-https://archive.stsci.edu/hlsps/tica}
 
 # Downstream: Python photometry instead of ISIS, local SLURM stand-ins, and an
 # optional tesstools/ folder (analysis.sbatch skips matchbkgtolc.py without it).
-export PHOT_BACKEND=${PHOT_BACKEND:-python}
+export PHOT_BACKEND=python
 export LOCAL_SLURM=1
 # Delete each orbit's difference-image tarballs once orbit_pipeline has
 # finished it. Set PURGE_IMAGES=0 to keep them (e.g. to rerun photometry or
@@ -39,11 +55,10 @@ case ":$PATH:" in
     *) export PATH="$TESS_CODE_DIR/local_slurm:$PATH" ;;
 esac
 
-# Parallel workers (upstream slices and local array tasks). Each needs ~0.5 GB;
-# WSL currently has ~7 GB.
+# Parallel workers (upstream slices and local array tasks). Each needs ~0.5 GB
+# of RAM; raise NPROC on a machine with more cores and memory.
 export NPROC=${NPROC:-4}
-# copy_phot tasks all append (cat >>) to the same aggregate lc files; appends on
-# the WSL D: mount are not guaranteed atomic, so run that step as one task.
+# The light-curve merge runs as a single task (collect_phot.py).
 export COPY_PHOT_ARRAY=${COPY_PHOT_ARRAY:-0-0}
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
 
@@ -73,9 +88,25 @@ export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
 # PHOT_XY_OFFSET=0.5     added to phot.data positions (do_photutils_extract.py
 #                        stores centroid - 0.5)
 
-if [[ -f "$HOME/miniconda3/etc/profile.d/conda.sh" && "${CONDA_DEFAULT_ENV:-}" != "tess" ]]; then
-    source "$HOME/miniconda3/etc/profile.d/conda.sh"
-    conda activate tess
+# Python environment: conda env TESS_CONDA_ENV (default "tess"); conda is found
+# on PATH or in the usual install folders.
+export TESS_CONDA_ENV=${TESS_CONDA_ENV:-tess}
+if [[ "${CONDA_DEFAULT_ENV:-}" != "$TESS_CONDA_ENV" ]]; then
+    if ! command -v conda > /dev/null 2>&1; then
+        for base in "$HOME/miniconda3" "$HOME/miniforge3" "$HOME/mambaforge" "$HOME/anaconda3" /opt/conda; do
+            if [[ -f "$base/etc/profile.d/conda.sh" ]]; then
+                source "$base/etc/profile.d/conda.sh"
+                break
+            fi
+        done
+    fi
+    if command -v conda > /dev/null 2>&1; then
+        eval "$(conda shell.bash hook)"
+        conda activate "$TESS_CONDA_ENV" \
+            || echo "WARNING: conda env $TESS_CONDA_ENV not found (see flow_readme.txt to create it)" >&2
+    else
+        echo "WARNING: conda not found; using $(command -v python || command -v python3)" >&2
+    fi
 fi
 
 mkdir -p "$DATA_DIR" "$WORK_DIR" "$LOG_DIR" "$RAW_CACHE"

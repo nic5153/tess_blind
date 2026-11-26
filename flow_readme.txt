@@ -59,12 +59,20 @@ sbatch -p nocona -c 8 -t 1-00:00:00 --wrap "bash $TESS_CODE_DIR/reanalyze_orbit.
 To keep using the ISIS products instead, source ~/setup_vars.sh as before
 (PHOT_BACKEND then defaults to isis).
 
-LOCAL (WSL) RUNS:
+LOCAL RUNS (Linux laptop such as Pop!_OS, or WSL on Windows):
 
-In an Ubuntu (WSL) terminal, from the repository:
+One-time Python environment:
+conda create -n tess -c conda-forge python=3.12 astropy photutils astroquery scipy numpy pandas matplotlib tqdm
+conda activate tess && pip install tess-point
+
+In a terminal, from the repository:
 
 source setup_vars_local.sh      (replaces ~/setup_vars.sh: conda env "tess",
-                                 DATA_DIR/WORK_DIR on D:, local sbatch/squeue)
+                                 local sbatch/squeue, everything under
+                                 TESS_LOCAL_ROOT: ~/tess_blind_data by default,
+                                 /mnt/d/tess_blind_data on WSL)
+To keep the data on an external drive instead, first:
+export TESS_LOCAL_ROOT=/media/$USER/<drive>/tess_blind_data
 
 1) Upstream processing. On HPCC the image-subtraction products under DATA_DIR
    were made by someone else's ISIS processing. upstream/ rebuilds the same
