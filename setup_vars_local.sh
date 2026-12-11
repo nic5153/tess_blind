@@ -29,6 +29,13 @@ if [[ -z "${TESS_LOCAL_ROOT:-}" ]]; then
     fi
 fi
 export TESS_LOCAL_ROOT
+# A data folder set by you (e.g. on an external drive) must already exist: if
+# the drive is not mounted, stop instead of quietly filling the internal disk.
+if [[ "$TESS_LOCAL_ROOT" != "$HOME/tess_blind_data" && ! -d "$TESS_LOCAL_ROOT" ]]; then
+    echo "ERROR: TESS_LOCAL_ROOT=$TESS_LOCAL_ROOT does not exist (is the drive mounted?)." >&2
+    echo "       Mount the drive, or create the folder first: mkdir -p \"$TESS_LOCAL_ROOT\"" >&2
+    return 1 2>/dev/null || exit 1
+fi
 
 # All paths come from TESS_LOCAL_ROOT (values left over in the shell from
 # another setup file are overwritten). Separate trees per compression setting,

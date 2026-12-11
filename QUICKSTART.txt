@@ -38,6 +38,11 @@ Every session (from the repository folder):
   source setup_vars_local.sh          # data in ~/tess_blind_data (WSL: /mnt/d/tess_blind_data)
   export NPROC=8                      # optional: more workers (~0.5 GB RAM each)
 
+Data on an external drive (set once; every script then uses it):
+  echo 'export TESS_LOCAL_ROOT=/mnt/njm/tess_blind_data' >> ~/.bashrc   # ~/.zshrc for zsh
+  # open a new terminal; runs print "DATA_DIR : /mnt/njm/..." at the start.
+  # If the drive is not mounted, the scripts stop instead of using the internal disk.
+
 Quick test (3 slices only; "incomplete orbit" at the end is expected):
   MAX_SLICES=3 bash upstream/tica_upstream.sh 102 3 3 o1a
 
