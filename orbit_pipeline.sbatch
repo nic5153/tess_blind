@@ -374,6 +374,31 @@ if [[ "${PURGE_IMAGES:-0}" == "1" ]]; then
     done
 fi
 
+# HPCC keeps DATA_DIR on scratch, which deletes old files when Lustre fills up.
+# Copy the small upstream products that analysis and reruns need (reference,
+# PSFs, frame lists, slice metadata; ~40 MB per CCD) next to the results, in
+# the same layout: sector<N>/upstream/camC-ccdD/... reanalyze_orbit.sh copies
+# back whatever scratch has lost.
+if [[ "${ARCHIVE_UPSTREAM:-0}" == "1" ]]; then
+    echo ""
+    echo "[archive] Copying $orbit upstream products to sector${sector}/upstream/ ..."
+    for camccd in "${available_camccds[@]}"; do
+        cam=${camccd%%:*}
+        ccd=${camccd##*:}
+        src="$dtarget_base/cam${cam}-ccd${ccd}"
+        dst="sector${sector}/upstream/cam${cam}-ccd${ccd}"
+        mkdir -p "$dst/$orbit"
+        for f in manifest.tsv ref.fits ref_psf.fits ref_epsf.fits ref_stars.txt ref_frames.txt; do
+            if [[ -f "$src/$f" ]]; then cp -p "$src/$f" "$dst/"; fi
+        done
+        for f in rms_list_tica rms_excluded.txt phot.data .purged; do
+            if [[ -f "$src/$orbit/$f" ]]; then cp -p "$src/$orbit/$f" "$dst/$orbit/"; fi
+        done
+        if [[ -d "$src/$orbit/slice_all" ]]; then cp -rp "$src/$orbit/slice_all" "$dst/$orbit/"; fi
+        echo "  cam${cam}_ccd${ccd}/$orbit -> $dst"
+    done
+fi
+
 echo ""
 echo "======================================================"
 echo " Incremental orbit pipeline finished."

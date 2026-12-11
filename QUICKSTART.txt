@@ -63,7 +63,8 @@ HPCC (TTU nocona)
 One time:   code in /work/TESS/phot_updated (git clone), conda env "nmcclur"
 Every session:
   cd /work/TESS/phot_updated && git pull && source setup_vars_hpcc.sh
-  # data in /lustre/work/nimcclur/tess_blind_data
+  # images + downloads: /lustre/scratch/nimcclur/tess_blind_data (temporary)
+  # results + logs:     /lustre/work/nimcclur/tess_blind_data/photometry
 
 Submit (preview first with --dry-run):
   bash run_sector_hpcc.sh --sector 102 --dry-run
@@ -76,6 +77,10 @@ Monitor / manage:
   ls /lustre/work/nimcclur/tess_blind_data/photometry/logs
   lfs quota -h -u nimcclur /lustre/work           # space AND file count
   scancel <jobid>
+
+A sector started before images moved to scratch (sector 102) still has its
+images in /lustre/work; point the temporary side there before sourcing:
+  export TESS_SCRATCH=/lustre/work/nimcclur/tess_blind_data && source setup_vars_hpcc.sh
 
 Resume a half-orbit whose photometry was interrupted (keeps finished slices):
   cd $WORK_DIR && PHOT_RESUME=1 sbatch --output=$LOG_DIR/%x.o%j --error=$LOG_DIR/%x.e%j \

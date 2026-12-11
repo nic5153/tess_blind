@@ -29,6 +29,19 @@ cd "$WORK_DIR"
 sdir="sector${sector}"
 export ANALYSIS_N=${ANALYSIS_N:-$NPROC}
 
+# HPCC: DATA_DIR is on scratch, which may have deleted the reference images
+# since the sector ran. Put back any missing files from the copy that
+# orbit_pipeline kept in sector<N>/upstream/ (existing files are not touched).
+if [[ -d "$sdir/upstream" ]]; then
+    dest="$DATA_DIR/$(printf "s%04d" "$sector")"
+    (cd "$sdir/upstream" && find . -type f) | while read -r f; do
+        if [[ ! -e "$dest/$f" ]]; then
+            mkdir -p "$(dirname "$dest/$f")"
+            cp -p "$sdir/upstream/$f" "$dest/$f"
+        fi
+    done
+fi
+
 for orbit in "$@"; do
     echo "=== $sdir $orbit ==="
     for camdir in "$sdir"/cam*_ccd*; do

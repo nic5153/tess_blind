@@ -17,18 +17,20 @@ and plot exports in place.
 HPCC WITH YOUR OWN TICA PROCESSING (branch hpcc-local-layout):
 
 Download and subtract the FFIs yourself (same code as the local version) under
-SLURM, instead of relying on someone else's ISIS products. Everything lives in
-one folder, laid out like the local D:\tess_blind_data:
+SLURM, instead of relying on someone else's ISIS products. Temporary data goes
+to scratch and results to work, laid out like the local tess_blind_data folder:
 
-/lustre/work/nimcclur/tess_blind_data/tica        upstream products
-/lustre/work/nimcclur/tess_blind_data/raw_cache   downloads (deleted per slice)
-/lustre/work/nimcclur/tess_blind_data/photometry  sector*/ results; logs/ inside
+/lustre/scratch/nimcclur/tess_blind_data/tica        upstream products (temporary)
+/lustre/scratch/nimcclur/tess_blind_data/raw_cache   downloads (deleted per slice)
+/lustre/work/nimcclur/tess_blind_data/photometry     sector*/ results; logs/ inside
 
-/lustre/work has a quota: each half-orbit's difference images are deleted once
-it is analysed (PURGE_IMAGES=1), and upstream checks the quota before starting
-a half-orbit (~50 GB per CCD at 200-s cadence). Check it with:
+Scratch has no quota (a whole sector, ~850 GB per half-orbit, fits) but HPCC
+deletes its oldest files when Lustre is 70% full. Each half-orbit's difference
+images are deleted once it is analysed (PURGE_IMAGES=1), and its small upstream
+products (reference, frame lists, slice metadata) are copied to
+photometry/sector*/upstream/ so nothing needed later lives only on scratch.
+/lustre/work has a quota on space AND file count; check it with:
 lfs quota -h -u $USER /lustre/work
-Run only as many CCDs at once as the quota allows (the %N in the job array).
 
 One-time Python environment on HPCC (in a login shell):
 conda create -n tess -c conda-forge python=3.12 astropy photutils astroquery scipy numpy pandas matplotlib tqdm

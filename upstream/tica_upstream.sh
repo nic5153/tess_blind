@@ -83,7 +83,7 @@ if [[ "${LOCAL_SLURM:-0}" != "1" ]]; then
     owner=$(stat -c %U "$DATA_DIR" 2>/dev/null || true)
     if [[ -n "$owner" && "$owner" != "$USER" ]]; then
         echo "ERROR: DATA_DIR=$DATA_DIR belongs to '$owner', not $USER. Refusing to write there."
-        echo "       Source setup_vars_hpcc.sh (it sets DATA_DIR under TESS_ROOT) and resubmit."
+        echo "       Source setup_vars_hpcc.sh (it sets DATA_DIR under TESS_SCRATCH) and resubmit."
         exit 1
     fi
 fi

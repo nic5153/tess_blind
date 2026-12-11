@@ -6,45 +6,56 @@
 #
 #   source setup_vars_hpcc.sh
 #
-# Everything lives in one folder you own, laid out like the local version
-# (D:\tess_blind_data on the PC):
+# Temporary data goes to scratch, results to work, laid out like the local
+# version (one tess_blind_data folder on each filesystem):
 #
-#   TESS_ROOT  = /lustre/work/$USER/tess_blind_data
-#   DATA_DIR   = $TESS_ROOT/tica        upstream products (ref.fits, slice
-#                                       tarballs, rms_list_tica)
-#   RAW_CACHE  = $TESS_ROOT/raw_cache   downloaded FFIs, deleted as each slice
-#                                       is processed
-#   WORK_DIR   = $TESS_ROOT/photometry  where orbit_pipeline runs (sector*/)
-#   LOG_DIR    = $WORK_DIR/logs         SLURM logs
+#   TESS_SCRATCH = /lustre/scratch/$USER/tess_blind_data   (no quota; purged)
+#     DATA_DIR   = $TESS_SCRATCH/tica       upstream products (ref.fits, slice
+#                                           tarballs, rms_list_tica)
+#     RAW_CACHE  = $TESS_SCRATCH/raw_cache  downloaded FFIs, deleted as each
+#                                           slice is processed
+#   TESS_ROOT    = /lustre/work/$USER/tess_blind_data      (quota; kept)
+#     WORK_DIR   = $TESS_ROOT/photometry    where orbit_pipeline runs (sector*/)
+#     LOG_DIR    = $WORK_DIR/logs           SLURM logs
 #
-# /lustre/work is not purged but has a quota, so each half-orbit's difference
-# images are deleted once orbit_pipeline has analysed it (PURGE_IMAGES=1), and
-# the upstream disk guard checks the quota. See your quota with:
-#   lfs quota -h -u $USER /lustre/work
+# Scratch has no quota, so a whole sector (~850 GB of difference images per
+# half-orbit at 200-s cadence) fits, but HPCC deletes its oldest files when
+# Lustre fills up. So once an orbit is analysed, orbit_pipeline deletes its
+# difference images (PURGE_IMAGES=1) and copies the small upstream products
+# (reference, frame lists, slice metadata) to WORK_DIR/sector*/upstream/
+# (ARCHIVE_UPSTREAM=1); reanalyze_orbit.sh puts them back if scratch lost them.
+# Work quota (space AND file count):  lfs quota -h -u $USER /lustre/work
 # The code itself stays wherever you keep it (TESS_CODE_DIR, this folder).
+#
+# To finish a sector started under the old layout (everything in /lustre/work),
+# point the temporary side there before sourcing:
+#   export TESS_SCRATCH=/lustre/work/$USER/tess_blind_data
 
 export TESS_CODE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export SETUP_VARS="$TESS_CODE_DIR/setup_vars_hpcc.sh"
 export TESS_ROOT=${TESS_ROOT:-/lustre/work/$USER/tess_blind_data}
+export TESS_SCRATCH=${TESS_SCRATCH:-/lustre/scratch/$USER/tess_blind_data}
 
-# All paths are derived from TESS_ROOT and always overwritten here: a shell that
-# already loaded the old ~/setup_vars.sh has DATA_DIR pointing at the shared
-# ISIS data, which these scripts must never write into. To relocate everything,
-# set TESS_ROOT before sourcing this file.
+# All paths are derived from TESS_SCRATCH / TESS_ROOT and always overwritten
+# here: a shell that already loaded the old ~/setup_vars.sh has DATA_DIR
+# pointing at the shared ISIS data, which these scripts must never write into.
+# To relocate, set TESS_SCRATCH / TESS_ROOT before sourcing this file.
 # Separate trees per compression setting (tica/ + photometry/ vs tica_q4/ + photometry_q4/).
 suffix=${COMPRESS_Q:+_q${COMPRESS_Q}}
-export DATA_DIR="$TESS_ROOT/tica$suffix"
+export DATA_DIR="$TESS_SCRATCH/tica$suffix"
 export WORK_DIR="$TESS_ROOT/photometry$suffix"
 unset suffix
-export RAW_CACHE="$TESS_ROOT/raw_cache"
+export RAW_CACHE="$TESS_SCRATCH/raw_cache"
 export LOG_DIR="$WORK_DIR/logs"
+# Copy each analysed orbit's small upstream products from scratch to WORK_DIR.
+export ARCHIVE_UPSTREAM=${ARCHIVE_UPSTREAM:-1}
 export TICA_URL=${TICA_URL:-https://archive.stsci.edu/hlsps/tica}
 
 # Python photometry instead of ISIS phot2; real SLURM (no local stand-ins).
 export PHOT_BACKEND=python
 export LOCAL_SLURM=0
-# Delete each orbit's difference images once it is analysed (work quota).
-# Set PURGE_IMAGES=0 to keep them.
+# Delete each orbit's difference images once it is analysed (they would
+# otherwise sit on scratch until a purge). Set PURGE_IMAGES=0 to keep them.
 export PURGE_IMAGES=${PURGE_IMAGES:-1}
 
 # Workers per job: the job's CPU count inside SLURM, else a modest default.

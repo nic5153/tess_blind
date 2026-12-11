@@ -22,7 +22,8 @@
 # failed are skipped or left unpurged), and each half-orbit's upstream waits for
 # the previous orbit_pipeline, so with PURGE_IMAGES=1 only one half-orbit of
 # difference images exists at a time. Rerunning resumes: finished slices are
-# skipped. Each CCD needs ~50 GB per half-orbit at 200-s cadence.
+# skipped. Each CCD needs ~50 GB per half-orbit at 200-s cadence, on scratch
+# (DATA_DIR); results go to /lustre/work (WORK_DIR).
 
 set -eo pipefail
 
@@ -76,15 +77,17 @@ for orbit in ${orbits//,/ }; do
     fi
 done
 
-if [[ -z "${TESS_CODE_DIR:-}" || -z "${TESS_ROOT:-}" ]]; then
+if [[ -z "${TESS_CODE_DIR:-}" || -z "${TESS_ROOT:-}" || -z "${TESS_SCRATCH:-}" ]]; then
     echo "ERROR: run 'source setup_vars_hpcc.sh' first"
     exit 1
 fi
-# Refuse to submit if the data or results paths point outside your own
-# TESS_ROOT (e.g. a shell where the old ~/setup_vars.sh was sourced afterwards).
-for path in "$DATA_DIR" "$WORK_DIR" "$RAW_CACHE"; do
-    if [[ "$path" != "$TESS_ROOT"/* ]]; then
-        echo "ERROR: $path is outside TESS_ROOT=$TESS_ROOT."
+# Refuse to submit if the data or results paths point outside your own folders
+# (e.g. a shell where the old ~/setup_vars.sh was sourced afterwards).
+for pair in "$DATA_DIR:$TESS_SCRATCH" "$RAW_CACHE:$TESS_SCRATCH" "$WORK_DIR:$TESS_ROOT"; do
+    path=${pair%%:*}
+    root=${pair#*:}
+    if [[ "$path" != "$root"/* ]]; then
+        echo "ERROR: $path is outside $root."
         echo "       Run 'source setup_vars_hpcc.sh' again (after any other setup file) and retry."
         exit 1
     fi
@@ -100,8 +103,8 @@ submit() {  # print in dry-run mode, otherwise run sbatch and return the job id
 }
 
 echo "Sector $sector: ${#tasks[@]} CCD(s) [${labels[*]}], half-orbits ${orbits//,/ }, $parallel at a time"
-echo "  DATA_DIR=$DATA_DIR"
-echo "  WORK_DIR=$WORK_DIR  PURGE_IMAGES=$PURGE_IMAGES"
+echo "  DATA_DIR=$DATA_DIR  (temporary: images, downloads)"
+echo "  WORK_DIR=$WORK_DIR  (results)  PURGE_IMAGES=$PURGE_IMAGES"
 [[ $dry_run -eq 1 ]] || mkdir -p "$LOG_DIR" "$WORK_DIR"
 
 prev=""
