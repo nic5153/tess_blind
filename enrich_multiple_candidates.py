@@ -1,4 +1,19 @@
 #!/usr/bin/env python
+"""Catalog counterparts of the multiple-point candidates: Gaia DR3 (all sky),
+Pan-STARRS DR2 (dec > -30), DES DR2 (VizieR) and DECaPS DR2 (Galactic plane).
+
+A candidate's position comes from a TESS pixel (21 arcsec), so every catalog
+is searched within one TESS pixel (--radius-arcsec, default 21) and the
+brightest source in that circle is reported (the star that dominates the
+pixel's flux), with its distance and, for Gaia, the number of sources in the
+circle. A 4-arcsec search (the old default) almost never contained the
+right star.
+
+export_multiple_candidates.py calls enrich_rows() for candidates not looked up
+yet (CHECK_CATALOGS=0 or --no-catalogs skips it). Lookups that failed are
+retried at the next export; a service that fails 3 times in a row is skipped
+for the rest of the run.
+"""
 
 import argparse
 import csv
@@ -26,6 +41,7 @@ CATALOG_FIELDNAMES = [
     "gaia_bp_mag",
     "gaia_rp_mag",
     "gaia_bp_rp",
+    "gaia_n_sources",
     "panstarrs_dist_arcsec",
     "panstarrs_g_mag",
     "panstarrs_r_mag",
@@ -57,21 +73,21 @@ RA_FIELDS = ["ra", "RA", "RA_deg", "ra_deg"]
 DEC_FIELDS = ["dec", "DEC", "Dec", "DEC_deg", "dec_deg"]
 
 MAG_COLUMNS = {
-    "g": ["gMeanPSFMag", "gMeanKronMag", "gPSFMag", "gmag", "g_mag", "g"],
-    "r": ["rMeanPSFMag", "rMeanKronMag", "rPSFMag", "rmag", "r_mag", "r"],
-    "i": ["iMeanPSFMag", "iMeanKronMag", "iPSFMag", "imag", "i_mag", "i"],
-    "z": ["zMeanPSFMag", "zMeanKronMag", "zPSFMag", "zmag", "z_mag", "z"],
-    "y": ["yMeanPSFMag", "yMeanKronMag", "yPSFMag", "Ymag", "ymag", "y_mag", "y"],
+    "g": ["gMeanPSFMag", "gMeanKronMag", "gPSFMag", "gmag", "g_mag", "mean_mag_g", "g"],
+    "r": ["rMeanPSFMag", "rMeanKronMag", "rPSFMag", "rmag", "r_mag", "mean_mag_r", "r"],
+    "i": ["iMeanPSFMag", "iMeanKronMag", "iPSFMag", "imag", "i_mag", "mean_mag_i", "i"],
+    "z": ["zMeanPSFMag", "zMeanKronMag", "zPSFMag", "zmag", "z_mag", "mean_mag_z", "z"],
+    "y": ["yMeanPSFMag", "yMeanKronMag", "yPSFMag", "Ymag", "ymag", "y_mag", "mean_mag_y", "y"],
 }
 
+# VizieR servers to try in turn (the CDS one was down on 2026-12-12).
+VIZIER_SERVERS = ["vizier.cds.unistra.fr", "vizier.cfa.harvard.edu"]
+SERVICES = ["Gaia", "Pan-STARRS", "DES", "DECaPS"]
+MAX_FAILS_IN_ROW = 3
 
-def parse_args():
-    parser = argparse.ArgumentParser(
-        description=(
-            "Query Gaia, Pan-STARRS, DES DR2, and DECaPS around exported "
-            "multiple-candidate positions and append match/color columns."
-        )
-    )
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument(
         "infile",
         nargs="?",
@@ -98,14 +114,14 @@ def parse_args():
     parser.add_argument(
         "--radius-arcsec",
         type=float,
-        default=4.0,
-        help="Gaia/DES search radius in arcsec. Default: 4.",
+        default=21.0,
+        help="Gaia/DES search radius in arcsec (one TESS pixel). Default: 21.",
     )
     parser.add_argument(
         "--panstarrs-radius-arcsec",
         type=float,
-        default=2.0,
-        help="Pan-STARRS search radius in arcsec. Default: 2.",
+        default=21.0,
+        help="Pan-STARRS search radius in arcsec. Default: 21.",
     )
     parser.add_argument(
         "--decaps-box-arcmin",
@@ -116,10 +132,10 @@ def parse_args():
     parser.add_argument(
         "--decaps-match-radius-arcsec",
         type=float,
-        default=4.0,
+        default=21.0,
         help=(
-            "Maximum nearest-DECaPS distance to report as a counterpart match. "
-            "The broader DECaPS box count is still recorded. Default: 4."
+            "Radius in arcsec within which the brightest DECaPS source is reported. "
+            "The broader DECaPS box count is still recorded. Default: 21."
         ),
     )
     parser.add_argument("--no-gaia", action="store_true", help="Skip Gaia DR3.")
@@ -137,7 +153,7 @@ def parse_args():
         default=25,
         help="Write partial output every N processed rows. Default: 25.",
     )
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 def clean_value(value):
@@ -244,8 +260,15 @@ def merge_existing_output(rows, output_path):
                 row[field] = previous[field]
 
 
-def has_catalog_data(row):
-    return any(row.get(field, "") for field in CATALOG_FIELDNAMES)
+def needs_lookup(row, args):
+    """Not looked up yet, a lookup that failed, or one from before the
+    one-TESS-pixel search (no gaia_n_sources)."""
+    if args.force:
+        return True
+    status = str(row.get("catalog_status", ""))
+    if status == "" or status.startswith("WARNING"):
+        return True
+    return not args.no_gaia and status == "ok" and row.get("gaia_n_sources", "") == ""
 
 
 def ensure_fields(fieldnames):
@@ -303,38 +326,56 @@ def set_band_values(outrow, prefix, record):
     return values
 
 
-def best_table_index_by_distance(table, sc, dist_names, dist_multiplier, ra_names, dec_names):
-    if len(table) == 0:
-        return None, None
-
-    dist_col = table_column(table, dist_names)
+def table_distances(table, sc, dist_names, dist_multiplier, ra_names, dec_names):
+    """Distance (arcsec) of every row from sc; NaN where unknown."""
+    dist_col = table_column(table, dist_names) if dist_names else None
     if dist_col is not None:
         distances = np.array([as_float(value) for value in table[dist_col]], dtype=float)
-        distances *= dist_multiplier
+        return distances * dist_multiplier
+    ra_col = table_column(table, ra_names)
+    dec_col = table_column(table, dec_names)
+    if ra_col is None or dec_col is None:
+        return np.full(len(table), np.nan)
+    from astropy.coordinates import SkyCoord
+
+    ra = np.array([as_float(v) for v in table[ra_col]], dtype=float)
+    dec = np.array([as_float(v) for v in table[dec_col]], dtype=float)
+    ok = np.isfinite(ra) & np.isfinite(dec)
+    distances = np.full(len(table), np.nan)
+    if ok.any():
+        distances[ok] = sc.separation(SkyCoord(ra[ok], dec[ok], unit="deg")).arcsec
+    return distances
+
+
+def brightest_within(table, sc, radius_arcsec, mag_names, dist_names, dist_multiplier,
+                     ra_names, dec_names):
+    """Index, distance (arcsec) and count of sources within radius_arcsec;
+    the index is the brightest source by the first of mag_names the table has
+    (the nearest one if none has a magnitude). (None, None, 0) if empty."""
+    if len(table) == 0:
+        return None, None, 0
+    distances = table_distances(table, sc, dist_names, dist_multiplier, ra_names, dec_names)
+    inside = np.flatnonzero(np.isfinite(distances) & (distances <= radius_arcsec))
+    if inside.size == 0:
+        return None, None, 0
+    mags = None
+    for names in mag_names:
+        col = table_column(table, names)
+        if col is not None:
+            mags = np.array([as_float(table[col][i]) for i in inside], dtype=float)
+            if np.isfinite(mags).any():
+                break
+            mags = None
+    if mags is None:
+        best = int(inside[np.argmin(distances[inside])])
     else:
-        ra_col = table_column(table, ra_names)
-        dec_col = table_column(table, dec_names)
-        if ra_col is None or dec_col is None:
-            return 0, None
-        from astropy.coordinates import SkyCoord
-        import astropy.units as astrou
-
-        coords = SkyCoord(np.array(table[ra_col], dtype=float), np.array(table[dec_col], dtype=float), unit="deg")
-        distances = sc.separation(coords).arcsec
-
-    finite = np.isfinite(distances)
-    if not finite.any():
-        return 0, None
-    finite_indices = np.where(finite)[0]
-    best_index = int(finite_indices[np.argmin(distances[finite])])
-    return best_index, float(distances[best_index])
+        mags = np.where(np.isfinite(mags), mags, np.inf)
+        best = int(inside[np.argmin(mags)])
+    return best, float(distances[best]), int(inside.size)
 
 
-def add_match(matches, label, distance):
-    if distance == "":
-        matches.append(label)
-    else:
-        matches.append(f"{label} {distance} arcsec")
+def add_match(matches, text):
+    matches.append(text)
 
 
 def add_color(colors, label, value):
@@ -347,19 +388,15 @@ def query_gaia(outrow, sc, radius_arcsec, matches, colors):
     import astropy.units as astrou
 
     Gaia.MAIN_GAIA_TABLE = "gaiadr3.gaia_source"
+    Gaia.ROW_LIMIT = 1000
     job = Gaia.cone_search_async(sc, radius=radius_arcsec * astrou.arcsec)
     table = job.get_results()
-    if len(table) == 0:
-        return
 
-    best_idx, dist = best_table_index_by_distance(
-        table,
-        sc,
-        ["dist", "DIST"],
-        3600.0,
-        ["ra", "RA"],
-        ["dec", "DEC"],
+    best_idx, dist, count = brightest_within(
+        table, sc, radius_arcsec, [["phot_g_mean_mag"]],
+        ["dist", "DIST"], 3600.0, ["ra", "RA"], ["dec", "DEC"],
     )
+    outrow["gaia_n_sources"] = str(count)
     if best_idx is None:
         return
     record = table[best_idx]
@@ -375,14 +412,24 @@ def query_gaia(outrow, sc, radius_arcsec, matches, colors):
     outrow["gaia_rp_mag"] = fmt(rp_mag)
     outrow["gaia_bp_rp"] = color_value(bp_mag, rp_mag)
 
-    add_match(matches, "Gaia", outrow["gaia_dist_arcsec"])
+    add_match(matches, f"Gaia G={fmt(g_mag, 2)} at {fmt(dist, 1)}\" "
+                       f"(brightest of {count} within {radius_arcsec:.0f}\")")
     add_color(colors, "Gaia BP-RP", outrow["gaia_bp_rp"])
+
+
+def band_text(outrow, prefix):
+    for band in ("r", "g", "i"):
+        if outrow.get(f"{prefix}_{band}_mag"):
+            return f"{band}={fmt(outrow[f'{prefix}_{band}_mag'], 2)} "
+    return ""
 
 
 def query_panstarrs(outrow, sc, radius_arcsec, matches, colors):
     from astroquery.mast import Catalogs
     import astropy.units as astrou
 
+    if sc.dec.deg < -30.5:  # outside the Pan-STARRS 3pi survey
+        return
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", message="Query returned no results")
         table = Catalogs.query_region(
@@ -392,14 +439,10 @@ def query_panstarrs(outrow, sc, radius_arcsec, matches, colors):
             table="stack",
             data_release="dr2",
         )
-    if len(table) == 0:
-        return
 
-    best_idx, dist = best_table_index_by_distance(
-        table,
-        sc,
-        ["distance"],
-        3600.0,
+    best_idx, dist, count = brightest_within(
+        table, sc, radius_arcsec, [MAG_COLUMNS["r"], MAG_COLUMNS["g"]],
+        ["distance"], 3600.0,
         ["raMean", "raStack", "ra", "RAJ2000"],
         ["decMean", "decStack", "dec", "DEJ2000"],
     )
@@ -410,7 +453,7 @@ def query_panstarrs(outrow, sc, radius_arcsec, matches, colors):
     outrow["panstarrs_dist_arcsec"] = fmt(dist)
     set_band_values(outrow, "panstarrs", record)
 
-    add_match(matches, "PS1", outrow["panstarrs_dist_arcsec"])
+    add_match(matches, f"PS1 {band_text(outrow, 'panstarrs')}at {fmt(dist, 1)}\"")
     add_color(colors, "PS1 g-r", outrow["panstarrs_g_r"])
     add_color(colors, "PS1 r-i", outrow["panstarrs_r_i"])
 
@@ -419,12 +462,23 @@ def query_des(outrow, sc, radius_arcsec, matches, colors):
     from astroquery.vizier import Vizier
     import astropy.units as astrou
 
-    vizier = Vizier(columns=["**"], row_limit=20)
-    result = vizier.query_region(
-        sc,
-        radius=radius_arcsec * astrou.arcsec,
-        catalog="II/371/des_dr2",
-    )
+    result = None
+    errors = []
+    for server in VIZIER_SERVERS:
+        vizier = Vizier(columns=["**"], row_limit=200)
+        vizier.VIZIER_SERVER = server
+        vizier.TIMEOUT = 30
+        try:
+            result = vizier.query_region(
+                sc,
+                radius=radius_arcsec * astrou.arcsec,
+                catalog="II/371/des_dr2",
+            )
+            break
+        except Exception as exc:
+            errors.append(f"{server}: {exc}")
+    if result is None:
+        raise RuntimeError("; ".join(errors))
     table = None
     for candidate in result:
         if len(candidate) > 0:
@@ -433,13 +487,12 @@ def query_des(outrow, sc, radius_arcsec, matches, colors):
     if table is None:
         return
 
-    best_idx, dist = best_table_index_by_distance(
-        table,
-        sc,
-        ["_r"],
-        1.0,
-        ["RAJ2000", "RA_ICRS", "ra"],
-        ["DEJ2000", "DE_ICRS", "dec"],
+    # Distances from the coordinates: VizieR's _r column is not in arcsec.
+    best_idx, dist, count = brightest_within(
+        table, sc, radius_arcsec, [MAG_COLUMNS["r"], MAG_COLUMNS["g"]],
+        [], 1.0,
+        ["RA_ICRS", "RAJ2000", "ra"],
+        ["DE_ICRS", "DEJ2000", "dec"],
     )
     if best_idx is None:
         return
@@ -448,7 +501,7 @@ def query_des(outrow, sc, radius_arcsec, matches, colors):
     outrow["des_dist_arcsec"] = fmt(dist)
     set_band_values(outrow, "des", record)
 
-    add_match(matches, "DES", outrow["des_dist_arcsec"])
+    add_match(matches, f"DES {band_text(outrow, 'des')}at {fmt(dist, 1)}\"")
     add_color(colors, "DES g-r", outrow["des_g_r"])
     add_color(colors, "DES r-i", outrow["des_r_i"])
 
@@ -481,30 +534,25 @@ def query_decaps(outrow, row, sc, service, box_arcmin, match_radius_arcsec, matc
     if len(table) == 0:
         return
 
-    best_idx, dist = best_table_index_by_distance(
-        table,
-        sc,
-        ["dist", "distance"],
-        3600.0,
-        ["ra", "RA"],
-        ["dec", "DEC"],
+    best_idx, dist, count = brightest_within(
+        table, sc, match_radius_arcsec, [MAG_COLUMNS["r"], MAG_COLUMNS["g"]],
+        [], 1.0, ["ra", "RA"], ["dec", "DEC"],
     )
     if best_idx is None:
         return
     record = table[best_idx]
 
-    if dist is None or dist > match_radius_arcsec:
-        return
-
     outrow["decaps_dist_arcsec"] = fmt(dist)
     set_band_values(outrow, "decaps", record)
 
-    add_match(matches, "DECaPS", outrow["decaps_dist_arcsec"])
+    add_match(matches, f"DECaPS {band_text(outrow, 'decaps')}at {fmt(dist, 1)}\"")
     add_color(colors, "DECaPS g-r", outrow["decaps_g_r"])
     add_color(colors, "DECaPS r-i", outrow["decaps_r_i"])
 
 
-def enrich_row(row, args, decaps_service):
+def enrich_row(row, args, decaps_service, skip=()):
+    """Look up one candidate. Returns the services that failed; services in
+    skip are not queried and count as failed (retried next time)."""
     from astropy.coordinates import SkyCoord
 
     ra = get_row_float(row, RA_FIELDS)
@@ -513,56 +561,58 @@ def enrich_row(row, args, decaps_service):
         row[field] = ""
     if ra is None or dec is None:
         row["catalog_status"] = "missing ra/dec"
-        return
+        return []
 
     sc = SkyCoord(ra, dec, unit="deg")
     matches = []
     colors = []
     errors = []
+    failed = []
 
+    queries = []
     if not args.no_gaia:
-        try:
-            query_gaia(row, sc, args.radius_arcsec, matches, colors)
-        except Exception as exc:
-            errors.append(f"Gaia: {exc}")
-
+        queries.append(("Gaia", lambda: query_gaia(row, sc, args.radius_arcsec, matches, colors)))
     if not args.no_panstarrs:
-        try:
-            query_panstarrs(row, sc, args.panstarrs_radius_arcsec, matches, colors)
-        except Exception as exc:
-            errors.append(f"Pan-STARRS: {exc}")
-
+        queries.append(("Pan-STARRS", lambda: query_panstarrs(
+            row, sc, args.panstarrs_radius_arcsec, matches, colors)))
     if not args.no_des:
-        try:
-            query_des(row, sc, args.radius_arcsec, matches, colors)
-        except Exception as exc:
-            errors.append(f"DES: {exc}")
-
+        queries.append(("DES", lambda: query_des(row, sc, args.radius_arcsec, matches, colors)))
     if not args.no_decaps and decaps_service is not None:
+        queries.append(("DECaPS", lambda: query_decaps(
+            row, row, sc, decaps_service, args.decaps_box_arcmin,
+            args.decaps_match_radius_arcsec, matches, colors)))
+
+    for name, query in queries:
+        if name in skip:
+            errors.append(f"{name}: skipped after {MAX_FAILS_IN_ROW} failures in a row")
+            failed.append(name)
+            continue
         try:
-            query_decaps(
-                row,
-                row,
-                sc,
-                decaps_service,
-                args.decaps_box_arcmin,
-                args.decaps_match_radius_arcsec,
-                matches,
-                colors,
-            )
+            query()
         except Exception as exc:
-            errors.append(f"DECaPS: {exc}")
+            errors.append(f"{name}: {' '.join(str(exc).split())[:200]}")
+            failed.append(name)
 
     row["catalog_matches"] = "; ".join(matches)
     row["color_summary"] = "; ".join(colors)
     row["catalog_status"] = "ok" if not errors else "WARNING: " + " | ".join(errors)
+    return failed
 
 
-def main():
-    args = parse_args()
-    fieldnames, rows = read_csv(args.infile)
-    fieldnames = ensure_fields(fieldnames)
-    merge_existing_output(rows, args.output)
+def enrich_rows(rows, args, progress=None):
+    """Look up every row that needs it (see needs_lookup). progress(n_done)
+    is called after each row, e.g. to write a checkpoint. Returns the number
+    of rows looked up."""
+    todo = [row for row in rows if needs_lookup(row, args)]
+    if args.limit is not None:
+        todo = todo[: args.limit]
+    if not todo:
+        return 0
+    try:
+        import astroquery  # noqa: F401
+    except ImportError:
+        print("Catalog lookup skipped: astroquery is not installed")
+        return 0
 
     decaps_service = None
     if not args.no_decaps:
@@ -572,28 +622,41 @@ def main():
             decaps_service = vo.dal.TAPService("https://datalab.noirlab.edu/tap")
         except Exception as exc:
             print(f"WARNING: DECaPS disabled because pyvo/TAP setup failed: {exc}")
-            args.no_decaps = True
 
-    if args.limit is None:
-        process_indices = list(range(len(rows)))
-    else:
-        process_indices = list(range(min(args.limit, len(rows))))
-
-    processed = 0
-    skipped = 0
-    for idx in tqdm(process_indices, desc="catalog matches"):
-        row = rows[idx]
-        if has_catalog_data(row) and not args.force:
-            skipped += 1
-            continue
-
-        enrich_row(row, args, decaps_service)
-        processed += 1
+    fails_in_row = {name: 0 for name in SERVICES}
+    skip = set()
+    for n, row in enumerate(tqdm(todo, desc="catalog matches"), start=1):
+        failed = enrich_row(row, args, decaps_service, skip)
+        for name in SERVICES:
+            fails_in_row[name] = fails_in_row[name] + 1 if name in failed else 0
+            if fails_in_row[name] >= MAX_FAILS_IN_ROW and name not in skip:
+                skip.add(name)
+                print(f"Catalog lookup: {name} failed {MAX_FAILS_IN_ROW} times in a row; "
+                      "skipped for the rest of this run (retried next time)")
         if args.sleep > 0:
             time.sleep(args.sleep)
-        if args.checkpoint_every > 0 and processed % args.checkpoint_every == 0:
+        if progress is not None:
+            progress(n)
+
+    n_ok = sum(row["catalog_status"] == "ok" for row in todo)
+    n_gaia = sum(bool(row.get("gaia_source_id")) for row in todo)
+    print(f"Catalog lookup (Gaia/PS1/DES/DECaPS within {args.radius_arcsec:.0f}\"): "
+          f"{len(todo)} candidates, {n_gaia} with a Gaia source"
+          + (f", {len(todo) - n_ok} with a failed lookup (retried next time)" if n_ok < len(todo) else ""))
+    return len(todo)
+
+
+def main():
+    args = parse_args()
+    fieldnames, rows = read_csv(args.infile)
+    fieldnames = ensure_fields(fieldnames)
+    merge_existing_output(rows, args.output)
+
+    def checkpoint(n):
+        if args.checkpoint_every > 0 and n % args.checkpoint_every == 0:
             write_csv(args.output, fieldnames, rows)
 
+    processed = enrich_rows(rows, args, progress=checkpoint)
     write_csv(args.output, fieldnames, rows)
     rows_with_matches = sum(1 for row in rows if row.get("catalog_matches", ""))
     rows_with_gaia = sum(1 for row in rows if row.get("gaia_source_id", ""))
@@ -602,7 +665,7 @@ def main():
     rows_with_decaps = sum(1 for row in rows if row.get("decaps_dist_arcsec", ""))
     rows_missing_radec = sum(1 for row in rows if row.get("catalog_status", "") == "missing ra/dec")
     print(f"Wrote {len(rows)} rows to {args.output}")
-    print(f"Processed {processed} rows; skipped {skipped} rows with existing catalog data")
+    print(f"Processed {processed} rows; skipped {len(rows) - processed} rows already looked up")
     print(
         "Catalog match summary: "
         f"any={rows_with_matches}, Gaia={rows_with_gaia}, "

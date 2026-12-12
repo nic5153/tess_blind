@@ -23,6 +23,11 @@ except ImportError:
     tess_stars2px_reverse_function_entry = None
 
 from asteroid_check import ASTEROID_FIELDNAMES, check_rows as check_asteroids
+from enrich_multiple_candidates import (
+    CATALOG_FIELDNAMES,
+    enrich_rows,
+    parse_args as catalog_lookup_defaults,
+)
 
 
 BASE_FIELDNAMES = [
@@ -41,44 +46,6 @@ BASE_FIELDNAMES = [
     "lc_file",
     "fcol",
     "frow",
-]
-
-CATALOG_FIELDNAMES = [
-    "catalog_status",
-    "catalog_matches",
-    "color_summary",
-    "gaia_source_id",
-    "gaia_dist_arcsec",
-    "gaia_parallax",
-    "gaia_g_mag",
-    "gaia_bp_mag",
-    "gaia_rp_mag",
-    "gaia_bp_rp",
-    "panstarrs_dist_arcsec",
-    "panstarrs_g_mag",
-    "panstarrs_r_mag",
-    "panstarrs_i_mag",
-    "panstarrs_z_mag",
-    "panstarrs_y_mag",
-    "panstarrs_g_r",
-    "panstarrs_r_i",
-    "des_dist_arcsec",
-    "des_g_mag",
-    "des_r_mag",
-    "des_i_mag",
-    "des_z_mag",
-    "des_y_mag",
-    "des_g_r",
-    "des_r_i",
-    "decaps_match_count",
-    "decaps_dist_arcsec",
-    "decaps_g_mag",
-    "decaps_r_mag",
-    "decaps_i_mag",
-    "decaps_z_mag",
-    "decaps_y_mag",
-    "decaps_g_r",
-    "decaps_r_i",
 ]
 
 EDITABLE_FIELDNAMES = ["suspected source type", "notes"]
@@ -123,6 +90,15 @@ def parse_args():
         help=(
             "Skip the known-asteroid lookup (IMCCE SkyBoT, needs internet) for "
             "candidates not checked yet. Also off with CHECK_ASTEROIDS=0."
+        ),
+    )
+    parser.add_argument(
+        "--no-catalogs",
+        action="store_true",
+        default=os.environ.get("CHECK_CATALOGS", "1") == "0",
+        help=(
+            "Skip the Gaia/Pan-STARRS/DES/DECaPS lookup (enrich_multiple_candidates.py, "
+            "needs internet) for candidates not looked up yet. Also off with CHECK_CATALOGS=0."
         ),
     )
     parser.add_argument(
@@ -495,6 +471,10 @@ def main():
         print(f"Included {n_saved} plots from saved orbits (sector*/results/*/multiple)")
 
     merge_existing_metadata(rows, [args.outfile, args.enriched_csv])
+    if not args.no_catalogs:
+        lookup_args = catalog_lookup_defaults([])
+        lookup_args.sleep = 0
+        enrich_rows(rows, lookup_args)
     if not args.no_asteroids:
         check_asteroids(rows)
 
