@@ -82,6 +82,9 @@ def parse_args():
     parser.add_argument("--csv", help="Read this multiple_candidates.csv instead of the page URL.")
     parser.add_argument("--page-url", default="http://localhost:28465/",
                         help="Review page base URL (tunnel). Default: http://localhost:28465/")
+    parser.add_argument("--simbad-host", default="simbad.cfa.harvard.edu",
+                        help="SIMBAD server for the SIMBAD links: the CfA mirror (default) or "
+                             "simbad.cds.unistra.fr.")
     parser.add_argument("--import-from",
                         help="Old hand-made sheet: rows matched by RA/DEC (2\") get TRACKED=yes, "
                              "and its FLAG(S)/GAIA?/COMMENTS go into empty cells.")
@@ -161,7 +164,7 @@ def other_catalogs_text(row):
     return "; ".join(parts)
 
 
-def auto_values(row, page_url, today):
+def auto_values(row, page_url, simbad_host):
     cam, ccd = (re.findall(r"\d+", row.get("cam_ccd", "")) + ["", ""])[:2]
     plot_name = os.path.basename(row.get("plot_file", ""))
     cand = re.search(r"_cand(\d+)", plot_name)
@@ -170,7 +173,7 @@ def auto_values(row, page_url, today):
     if row.get("plot_file"):
         links["PLOT"] = page_url.rstrip("/") + "/" + row["plot_file"].replace("\\", "/").lstrip("/")
     if isinstance(ra, float) and isinstance(dec, float):
-        links["SIMBAD"] = ("https://simbad.cds.unistra.fr/simbad/sim-coo?"
+        links["SIMBAD"] = (f"https://{simbad_host}/simbad/sim-coo?"
                            f"Coord={ra:.6f}%20{dec:+.6f}&Radius=42&Radius.unit=arcsec")
         links["SKY VIEWER"] = (f"https://www.legacysurvey.org/viewer?ra={ra:.6f}&dec={dec:.6f}"
                                f"&layer=ls-dr10&zoom=14&mark={ra:.6f},{dec:.6f}")
@@ -368,7 +371,7 @@ def main():
     n_new = n_updated = 0
     next_row = max([ws.max_row] + list(rows_by_key.values())) + 1
     for row in sorted(candidates, key=sort_key):
-        values, links = auto_values(row, args.page_url, today)
+        values, links = auto_values(row, args.page_url, args.simbad_host)
         key = values["KEY"]
         if key in seen:
             continue
