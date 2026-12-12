@@ -332,7 +332,10 @@ def main():
         with warnings.catch_warnings():
             # Excel's form of the drop-down; it is rebuilt below.
             warnings.filterwarnings("ignore", message="Data Validation extension")
-            wb = openpyxl.load_workbook(args.workbook)
+            try:
+                wb = openpyxl.load_workbook(args.workbook)
+            except PermissionError:
+                sys.exit(f"Could not open {args.workbook}: close it in Excel and run again.")
         ws = wb[SHEET] if SHEET in wb.sheetnames else wb.worksheets[0]
         cols = header_map(ws)
         for name in LAYOUT:  # a column deleted or never there: add it at the end
