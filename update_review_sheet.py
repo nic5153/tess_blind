@@ -13,8 +13,10 @@ export_multiple_candidates.py) and updates one workbook:
     orbit was redone) is marked "no (since <date>)" in IN PIPELINE.
 
 Rows are matched by the KEY column (sector/orbit/plot name), so sorting,
-filtering, recolouring or inserting columns in Excel is fine. The previous
-version is kept as <name>.backup.xlsx. Close the workbook in Excel first.
+filtering, recolouring or inserting columns in Excel is fine (Excel-only
+extras such as icon sets, data bars, shapes or threaded comments are not
+kept by openpyxl). The previous version is kept as <name>.backup.xlsx.
+Close the workbook in Excel first.
 
     python update_review_sheet.py tess_blind_review.xlsx
     python update_review_sheet.py tess_blind_review.xlsx --csv multiple_candidates.csv
@@ -34,6 +36,7 @@ import re
 import shutil
 import sys
 import urllib.request
+import warnings
 from datetime import date
 
 try:
@@ -224,7 +227,8 @@ def new_workbook():
         ("Example row (yellow columns): FLAG(S) = flare | STAR TYPE = M dwarf | GAIA? = yes | "
          "COMMENTS = fast rise, 1.5 h decay; Gaia G=13.2 BP-RP=2.6 | TRACKED = yes", False),
         ("", False),
-        ("FLAG(S) choices (edit this list to change the drop-down):", True),
+        (f"{CHOICES_HEADER} (edit this list, no blank lines; the drop-down follows at the "
+         "next update):", True),
     ]
     for r, (text, bold) in enumerate(lines, start=1):
         cell = rd.cell(row=r, column=1, value=text)
@@ -233,12 +237,45 @@ def new_workbook():
     for i, choice in enumerate(FLAG_CHOICES):
         rd.cell(row=first + i, column=1, value=choice).font = FONT
     rd.column_dimensions["A"].width = 120
-    last = first + len(FLAG_CHOICES) + 10  # room for a few more choices
-    return wb, f"{README}!$A${first}:$A${last}"
+    return wb
 
 
-def add_flag_dropdown(ws, flag_col, choices_ref):
-    dv = DataValidation(type="list", formula1=f"={choices_ref}", allow_blank=True,
+CHOICES_HEADER = "FLAG(S) choices"
+
+
+def flag_choices(wb):
+    """The drop-down choices listed under the README header (FLAG_CHOICES if none)."""
+    if README not in wb.sheetnames:
+        return list(FLAG_CHOICES)
+    rd = wb[README]
+    choices, start = [], None
+    for r in range(1, rd.max_row + 1):
+        value = rd.cell(r, 1).value
+        if start is None:
+            if isinstance(value, str) and value.startswith(CHOICES_HEADER):
+                start = r
+            continue
+        if value in (None, ""):
+            break
+        choices.append(str(value).replace(",", " ").strip())
+    return choices or list(FLAG_CHOICES)
+
+
+def set_flag_dropdown(ws, flag_col, choices):
+    """(Re)build the FLAG(S) drop-down as an inline list. A list that points to
+    another sheet is saved by Excel as an extension openpyxl cannot read (it
+    would be dropped at every update); an inline list is not."""
+    keep = []
+    for dv in ws.data_validations.dataValidation:
+        if not any(rng.min_col <= flag_col <= rng.max_col for rng in dv.sqref.ranges):
+            keep.append(dv)
+    ws.data_validations.dataValidation = keep
+    text = ",".join(choices)
+    while len(text) > 250 and choices:  # Excel's limit for an inline list
+        choices = choices[:-1]
+        text = ",".join(choices)
+        print("FLAG(S) choices too long for a drop-down; dropped the last one")
+    dv = DataValidation(type="list", formula1=f'"{text}"', allow_blank=True,
                         showErrorMessage=False)  # typing your own value is fine
     dv.add(f"{get_column_letter(flag_col)}2:{get_column_letter(flag_col)}5000")
     ws.add_data_validation(dv)
@@ -286,11 +323,16 @@ def import_old_sheet(path, ws, cols):
 
 def main():
     args = parse_args()
+    if args.import_from and not os.path.exists(args.import_from):
+        sys.exit(f"--import-from: {args.import_from} not found; nothing changed.")
     candidates = read_candidates(args)
     today = date.today().isoformat()
 
     if os.path.exists(args.workbook):
-        wb = openpyxl.load_workbook(args.workbook)
+        with warnings.catch_warnings():
+            # Excel's form of the drop-down; it is rebuilt below.
+            warnings.filterwarnings("ignore", message="Data Validation extension")
+            wb = openpyxl.load_workbook(args.workbook)
         ws = wb[SHEET] if SHEET in wb.sheetnames else wb.worksheets[0]
         cols = header_map(ws)
         for name in LAYOUT:  # a column deleted or never there: add it at the end
@@ -303,11 +345,11 @@ def main():
                 cols[name] = col
         created = False
     else:
-        wb, choices_ref = new_workbook()
+        wb = new_workbook()
         ws = wb[SHEET]
         cols = header_map(ws)
-        add_flag_dropdown(ws, cols["FLAG(S)"], choices_ref)
         created = True
+    set_flag_dropdown(ws, cols["FLAG(S)"], flag_choices(wb))
 
     rows_by_key = {}
     for r in range(2, ws.max_row + 1):
