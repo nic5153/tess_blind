@@ -58,14 +58,15 @@ FLAG_CHOICES = ["flare", "asteroid", "cosmic ray", "artifact", "variable star",
 
 # Automatic columns, in order; the first seven match the hand-made sheet.
 AUTO = ["SECTOR", "CAM", "CCD", "ORBIT", "RMS DATE", "RA", "DEC",
-        "PEAK (UTC)", "CAND", "PLOT", "SIMBAD", "SKY VIEWER",
+        "PEAK (UTC)", "CAND", "PLOT", "ALADIN", "SKY VIEWER",
         "ASTEROID (auto)", "GAIA (auto)", "OTHER CATALOGS (auto)",
         "IN PIPELINE", "KEY"]
 LAYOUT = AUTO[:7] + MANUAL + AUTO[7:]
+RENAMED = {"SIMBAD": "ALADIN"}  # old automatic column -> its replacement
 
 WIDTHS = {"SECTOR": 8, "CAM": 6, "CCD": 6, "ORBIT": 7, "RMS DATE": 10, "RA": 11, "DEC": 11,
           "FLAG(S)": 14, "STAR TYPE": 14, "GAIA?": 10, "COMMENTS": 40, "TRACKED": 9,
-          "PEAK (UTC)": 20, "CAND": 9, "PLOT": 7, "SIMBAD": 8, "SKY VIEWER": 11,
+          "PEAK (UTC)": 20, "CAND": 9, "PLOT": 7, "ALADIN": 8, "SKY VIEWER": 11,
           "ASTEROID (auto)": 44, "GAIA (auto)": 42, "OTHER CATALOGS (auto)": 34,
           "IN PIPELINE": 16, "KEY": 60}
 
@@ -82,9 +83,8 @@ def parse_args():
     parser.add_argument("--csv", help="Read this multiple_candidates.csv instead of the page URL.")
     parser.add_argument("--page-url", default="http://localhost:28465/",
                         help="Review page base URL (tunnel). Default: http://localhost:28465/")
-    parser.add_argument("--simbad-host", default="simbad.cfa.harvard.edu",
-                        help="SIMBAD server for the SIMBAD links: the CfA mirror (default) or "
-                             "simbad.cds.unistra.fr.")
+    parser.add_argument("--aladin-host", default="aladin.cds.unistra.fr",
+                        help="Aladin Lite server for the ALADIN links (also aladin.u-strasbg.fr).")
     parser.add_argument("--import-from",
                         help="Old hand-made sheet: rows matched by RA/DEC (2\") get TRACKED=yes, "
                              "and its FLAG(S)/GAIA?/COMMENTS go into empty cells.")
@@ -164,7 +164,7 @@ def other_catalogs_text(row):
     return "; ".join(parts)
 
 
-def auto_values(row, page_url, simbad_host):
+def auto_values(row, page_url, aladin_host):
     cam, ccd = (re.findall(r"\d+", row.get("cam_ccd", "")) + ["", ""])[:2]
     plot_name = os.path.basename(row.get("plot_file", ""))
     cand = re.search(r"_cand(\d+)", plot_name)
@@ -173,8 +173,11 @@ def auto_values(row, page_url, simbad_host):
     if row.get("plot_file"):
         links["PLOT"] = page_url.rstrip("/") + "/" + row["plot_file"].replace("\\", "/").lstrip("/")
     if isinstance(ra, float) and isinstance(dec, float):
-        links["SIMBAD"] = (f"https://{simbad_host}/simbad/sim-coo?"
-                           f"Coord={ra:.6f}%20{dec:+.6f}&Radius=42&Radius.unit=arcsec")
+        # 3' field: the candidate's pixel and ~4 TESS pixels around it, to see
+        # neighbours that can leak into the aperture. The Catalogs panel adds
+        # SIMBAD (or Gaia) objects on top.
+        links["ALADIN"] = (f"https://{aladin_host}/AladinLite/?target={ra:.6f}%20{dec:+.6f}"
+                           "&fov=0.05&survey=P%2FDSS2%2Fcolor")
         links["SKY VIEWER"] = (f"https://www.legacysurvey.org/viewer?ra={ra:.6f}&dec={dec:.6f}"
                                f"&layer=ls-dr10&zoom=14&mark={ra:.6f},{dec:.6f}")
     values = {
@@ -188,7 +191,7 @@ def auto_values(row, page_url, simbad_host):
         "PEAK (UTC)": (row.get("peak_time") or "")[:19] or None,
         "CAND": int(cand.group(1)) if cand else None,
         "PLOT": "plot" if "PLOT" in links else None,
-        "SIMBAD": "SIMBAD" if "SIMBAD" in links else None,
+        "ALADIN": "Aladin" if "ALADIN" in links else None,
         "SKY VIEWER": "viewer" if "SKY VIEWER" in links else None,
         "ASTEROID (auto)": asteroid_text(row),
         "GAIA (auto)": gaia_text(row),
@@ -341,6 +344,10 @@ def main():
                 sys.exit(f"Could not open {args.workbook}: close it in Excel and run again.")
         ws = wb[SHEET] if SHEET in wb.sheetnames else wb.worksheets[0]
         cols = header_map(ws)
+        for old_name, new_name in RENAMED.items():  # automatic columns renamed since
+            if old_name in cols and new_name not in cols:
+                ws.cell(row=1, column=cols[old_name], value=new_name)
+                cols[new_name] = cols.pop(old_name)
         for name in LAYOUT:  # a column deleted or never there: add it at the end
             if name not in cols:
                 col = ws.max_column + 1
@@ -371,7 +378,7 @@ def main():
     n_new = n_updated = 0
     next_row = max([ws.max_row] + list(rows_by_key.values())) + 1
     for row in sorted(candidates, key=sort_key):
-        values, links = auto_values(row, args.page_url, args.simbad_host)
+        values, links = auto_values(row, args.page_url, args.aladin_host)
         key = values["KEY"]
         if key in seen:
             continue
