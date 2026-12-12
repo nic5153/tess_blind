@@ -25,7 +25,9 @@ DATA_DIR/s0102/cam3-ccd3/...
   |    6 export                      multiple_candidates.csv / .html
   |    save results/<orbit>/, then delete that orbit's images.tar (PURGE_IMAGES=1)
   v
-WORK_DIR/sector102/results/<orbit>/{multiple,single,flag}/   <- look here
+WORK_DIR/sector102/results/<orbit>/{multiple,single,flag}/   <- all plots
+WORK_DIR/multiple_candidates.html   <- one review page: every sector and orbit,
+                                       rebuilt at the end of each orbit
 
 
 LOCAL (Pop!_OS laptop, or WSL on the Windows PC)
@@ -83,6 +85,15 @@ Monitor / manage:
   ls /lustre/work/nimcclur/tess_blind_data/photometry/logs
   lfs quota -h -u nimcclur /lustre/work           # space AND file count
   scancel <jobid>
+
+Look at the review page without copying the plots (run on your own computer;
+the browser fetches each plot from HPCC only when you scroll to it; Ctrl+C in
+that window stops it):
+  ssh -L 8765:localhost:8765 nimcclur@login.hpcc.ttu.edu "cd /lustre/work/nimcclur/tess_blind_data/photometry && python3 -m http.server 8765 --bind 127.0.0.1"
+  # then open http://localhost:8765/multiple_candidates.html
+  # "Address already in use": someone else has 8765 on that login node; use another number (both places)
+Rebuild the page by hand (e.g. after typing notes into multiple_candidates.csv):
+  cd $WORK_DIR && python $TESS_CODE_DIR/export_multiple_candidates.py
 
 A sector started before images moved to scratch (sector 102) still has its
 images in /lustre/work; point the temporary side there before sourcing:

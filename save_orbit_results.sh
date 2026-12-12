@@ -7,8 +7,10 @@
 # Run from the directory holding sector<N>/ (WORK_DIR):
 #   bash save_orbit_results.sh <sector> <orbit>
 # Copies to sector<N>/results/<orbit>/: single/ multiple/ flag/, each cam/ccd's
-# phot.data (as phot.data.camC_ccdD), and the multiple_candidates CSV/HTML (with
-# the HTML's image links pointing at the copied plots).
+# phot.data (as phot.data.camC_ccdD), and a backup of the multiple_candidates
+# CSVs (with any notes typed into them so far). There is no per-orbit HTML page:
+# export_multiple_candidates.py writes one multiple_candidates.html in WORK_DIR
+# covering every sector and every orbit saved here.
 
 set -eo pipefail
 
@@ -32,10 +34,6 @@ done
 for f in "${MULTIPLE_CSV:-multiple_candidates.csv}" "${MULTIPLE_ENRICHED_CSV:-multiple_candidates_enriched.csv}"; do
     [[ -f "$f" ]] && cp "$f" "$out/"
 done
-html=${MULTIPLE_HTML:-multiple_candidates.html}
-if [[ -f "$html" ]]; then
-    sed -E "s#${sdir}/(single|multiple|flag)/#\1/#g" "$html" > "$out/$(basename "$html")"
-fi
 
 n=$(find "$out" -name '*.jpg' | wc -l)
 echo "Saved $orbit results ($n plots) to $out"

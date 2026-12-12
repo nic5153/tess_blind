@@ -5,6 +5,7 @@ import csv
 import glob
 import os
 import re
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -83,7 +84,11 @@ RECOVERABLE_FIELDNAMES = ["ra", "dec", "l", "b", "lc_file", "fcol", "frow"]
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="Export sector*/multiple plot candidates to a CSV for source follow-up."
+        description=(
+            "Export multiple-candidate plots of every sector and orbit under --root "
+            "(sector*/multiple/ for the orbit analysed last, sector*/results/<orbit>/multiple/ "
+            "for orbits saved by save_orbit_results.sh) to one CSV and one HTML review page."
+        )
     )
     parser.add_argument(
         "--root",
@@ -121,10 +126,10 @@ def parse_args():
 
 
 def parse_sector(path):
-    match = re.search(r"sector(\d+)", path.replace("\\", "/"))
-    if match is None:
+    matches = re.findall(r"sector(\d+)", path.replace("\\", "/"))
+    if not matches:
         return None
-    return int(match.group(1))
+    return int(matches[-1])
 
 
 def parse_camccd(path):
@@ -236,6 +241,9 @@ def find_orbit(sector_dir, cam, ccd, rms_day):
 
 
 def collect_plot_files(root, extra_roots):
+    """Current plots (sector*/multiple/, rebuilt by each orbit's analysis) and
+    saved ones (sector*/results/<orbit>/multiple/). Returns two lists; the
+    saved list holds (plot_file, orbit) pairs."""
     plot_files = []
     plot_files.extend(glob.glob(os.path.join(root, "sector*", "multiple", "*.jpg")))
 
@@ -243,7 +251,12 @@ def collect_plot_files(root, extra_roots):
         abs_plot_root = os.path.abspath(plot_root)
         plot_files.extend(glob.glob(os.path.join(abs_plot_root, "multiple", "*.jpg")))
 
-    return sorted(dict.fromkeys(plot_files))
+    saved = []
+    for plot_file in sorted(glob.glob(os.path.join(root, "sector*", "results", "*", "multiple", "*.jpg"))):
+        orbit = os.path.basename(os.path.dirname(os.path.dirname(plot_file)))
+        saved.append((plot_file, orbit))
+
+    return sorted(dict.fromkeys(plot_files)), saved
 
 
 def html_image_path(plot_file, html_file):
@@ -293,6 +306,16 @@ def row_key(row):
     )
 
 
+def plot_key(row):
+    """Same plot wherever it sits: an orbit's plots move from sector<N>/multiple/
+    to sector<N>/results/<orbit>/multiple/ once the next orbit is analysed."""
+    orbit = str(row.get("orbit", ""))
+    plot_file = str(row.get("plot_file", "")).replace("\\", "/")
+    if not orbit or not plot_file:
+        return None
+    return ("plot", str(row.get("sector", "")), orbit, plot_file.rsplit("/", 1)[-1])
+
+
 def load_existing_metadata(paths):
     metadata = {}
     for path in paths:
@@ -302,14 +325,26 @@ def load_existing_metadata(paths):
             reader = csv.DictReader(f)
             for row in reader:
                 metadata[row_key(row)] = row
+                key = plot_key(row)
+                if key is not None:
+                    metadata[key] = row
     return metadata
+
+
+def previous_row(metadata, row):
+    previous = metadata.get(row_key(row))
+    if previous is None:
+        key = plot_key(row)
+        if key is not None:
+            previous = metadata.get(key)
+    return previous
 
 
 def merge_existing_metadata(rows, paths):
     metadata = load_existing_metadata(paths)
     preserve_fields = EDITABLE_FIELDNAMES + CATALOG_FIELDNAMES
     for row in rows:
-        previous = metadata.get(row_key(row))
+        previous = previous_row(metadata, row)
         if previous is None:
             continue
         for field in preserve_fields:
@@ -320,94 +355,125 @@ def merge_existing_metadata(rows, paths):
                 row[field] = previous[field]
 
 
+def build_row(plot_file, saved_orbit, root, html_file, phot_cache, existing_metadata):
+    """One CSV/HTML row for a plot. saved_orbit is the <orbit> of a plot under
+    sector<N>/results/<orbit>/multiple/, or "" for sector<N>/multiple/."""
+    plot_file_for_html = html_image_path(plot_file, html_file)
+    plot_metadata = load_plot_metadata(plot_file)
+    sector = parse_sector(plot_file)
+    cam, ccd = parse_camccd(os.path.basename(plot_file))
+    if sector is None or cam is None or ccd is None:
+        print(f"WARNING: could not parse sector/cam/ccd from {plot_file}")
+        return None
+
+    sector_dir = os.path.join(root, f"sector{sector}")
+    rms_day = plot_metadata.get("rms_date", "") if plot_metadata is not None else ""
+    if not rms_day:
+        rms_day = parse_rms_day(plot_file)
+    orbit = plot_metadata.get("orbit", "") if plot_metadata is not None else ""
+    if not orbit:
+        orbit = saved_orbit or find_orbit(sector_dir, cam, ccd, rms_day)
+
+    if plot_metadata is not None:
+        fcol = plot_metadata.get("fcol", "")
+        frow = plot_metadata.get("frow", "")
+        ra = plot_metadata.get("ra", "")
+        dec = plot_metadata.get("dec", "")
+        gal_l = plot_metadata.get("l", "")
+        gal_b = plot_metadata.get("b", "")
+        lc_file = plot_metadata.get("lc_file", "")
+    else:
+        # phot.data is rewritten for every orbit; saved orbits keep their own copy.
+        if saved_orbit:
+            photfile = os.path.join(sector_dir, "results", saved_orbit, f"phot.data.cam{cam}_ccd{ccd}")
+        else:
+            photfile = os.path.join(sector_dir, f"cam{cam}_ccd{ccd}", "phot.data")
+        if photfile not in phot_cache:
+            phot_cache[photfile] = load_phot_data(photfile)
+
+        lc_candidates = source_lc_candidates_from_plot(plot_file, cam, ccd)
+        phot_row = find_phot_row(phot_cache[photfile], lc_candidates)
+        if phot_row is None:
+            previous = previous_row(
+                existing_metadata,
+                {"plot_file": plot_file_for_html, "sector": sector, "orbit": orbit},
+            )
+            if previous is None:
+                print(f"WARNING: no phot.data match for {plot_file} as {lc_candidates[0]}")
+                fcol = frow = ra = dec = ""
+                gal_l = gal_b = ""
+                lc_file = lc_candidates[0]
+            else:
+                print(f"INFO: using previous CSV metadata for {plot_file}; no current phot.data match as {lc_candidates[0]}")
+                fcol = previous.get("fcol", "")
+                frow = previous.get("frow", "")
+                ra = previous.get("ra", "")
+                dec = previous.get("dec", "")
+                gal_l = previous.get("l", "")
+                gal_b = previous.get("b", "")
+                lc_file = previous.get("lc_file", lc_candidates[0])
+        else:
+            fcol = float(phot_row["fcol"])
+            frow = float(phot_row["frow"])
+            lc_file = str(phot_row["fname"])
+            if tess_stars2px_reverse_function_entry is None:
+                ra = dec = ""
+            else:
+                # Match complicatedplot.py exactly so CSV/HTML coordinates
+                # agree with the RA/Dec printed on the plot image when no
+                # plot sidecar is available.
+                ra, dec, _ = tess_stars2px_reverse_function_entry(sector, cam, ccd, fcol, frow)
+            gal_l, gal_b = radec_to_galactic(ra, dec)
+
+    row = {
+        "sector": sector,
+        "cam_ccd": f"cam{cam}_ccd{ccd}",
+        "orbit": orbit,
+        "rms_date": rms_day,
+        "ra": ra,
+        "dec": dec,
+        "l": gal_l,
+        "b": gal_b,
+        "suspected source type": "",
+        "notes": "",
+        "plot_file": plot_file_for_html,
+        "lc_file": lc_file,
+        "fcol": fcol,
+        "frow": frow,
+    }
+    row.update(blank_catalog_fields())
+    return row
+
+
 def main():
     args = parse_args()
     root = os.path.abspath(args.root)
-    plot_files = collect_plot_files(root, args.plot_root)
+    plot_files, saved_plots = collect_plot_files(root, args.plot_root)
     existing_metadata = load_existing_metadata([args.outfile, args.enriched_csv])
 
     rows = []
     phot_cache = {}
 
     for plot_file in plot_files:
-        plot_file_for_html = html_image_path(plot_file, args.html)
-        plot_metadata = load_plot_metadata(plot_file)
+        row = build_row(plot_file, "", root, args.html, phot_cache, existing_metadata)
+        if row is not None:
+            rows.append(row)
+
+    # Saved orbits, except the one each sector's multiple/ currently holds
+    # (save_orbit_results.sh copies it to results/<orbit>/ as well, and a rerun
+    # of that orbit's analysis replaces multiple/ but not the older copy).
+    current = {(int(row["sector"]), row["orbit"]) for row in rows}
+    n_saved = 0
+    for plot_file, orbit in saved_plots:
         sector = parse_sector(plot_file)
-        cam, ccd = parse_camccd(os.path.basename(plot_file))
-        if sector is None or cam is None or ccd is None:
-            print(f"WARNING: could not parse sector/cam/ccd from {plot_file}")
+        if (sector, orbit) in current:
             continue
-
-        sector_dir = os.path.join(root, f"sector{sector}")
-        if plot_metadata is not None:
-            fcol = plot_metadata.get("fcol", "")
-            frow = plot_metadata.get("frow", "")
-            ra = plot_metadata.get("ra", "")
-            dec = plot_metadata.get("dec", "")
-            gal_l = plot_metadata.get("l", "")
-            gal_b = plot_metadata.get("b", "")
-            lc_file = plot_metadata.get("lc_file", "")
-        else:
-            photfile = os.path.join(sector_dir, f"cam{cam}_ccd{ccd}", "phot.data")
-            if photfile not in phot_cache:
-                phot_cache[photfile] = load_phot_data(photfile)
-
-            lc_candidates = source_lc_candidates_from_plot(plot_file, cam, ccd)
-            phot_row = find_phot_row(phot_cache[photfile], lc_candidates)
-            if phot_row is None:
-                previous = existing_metadata.get(("plot_file", plot_file_for_html))
-                if previous is None:
-                    print(f"WARNING: no phot.data match for {plot_file} as {lc_candidates[0]}")
-                    fcol = frow = ra = dec = ""
-                    gal_l = gal_b = ""
-                    lc_file = lc_candidates[0]
-                else:
-                    print(f"INFO: using previous CSV metadata for {plot_file}; no current phot.data match as {lc_candidates[0]}")
-                    fcol = previous.get("fcol", "")
-                    frow = previous.get("frow", "")
-                    ra = previous.get("ra", "")
-                    dec = previous.get("dec", "")
-                    gal_l = previous.get("l", "")
-                    gal_b = previous.get("b", "")
-                    lc_file = previous.get("lc_file", lc_candidates[0])
-            else:
-                fcol = float(phot_row["fcol"])
-                frow = float(phot_row["frow"])
-                lc_file = str(phot_row["fname"])
-                if tess_stars2px_reverse_function_entry is None:
-                    ra = dec = ""
-                else:
-                    # Match complicatedplot.py exactly so CSV/HTML coordinates
-                    # agree with the RA/Dec printed on the plot image when no
-                    # plot sidecar is available.
-                    ra, dec, _ = tess_stars2px_reverse_function_entry(sector, cam, ccd, fcol, frow)
-                gal_l, gal_b = radec_to_galactic(ra, dec)
-
-        rms_day = plot_metadata.get("rms_date", "") if plot_metadata is not None else parse_rms_day(plot_file)
-        if not rms_day:
-            rms_day = parse_rms_day(plot_file)
-        orbit = plot_metadata.get("orbit", "") if plot_metadata is not None else ""
-        if not orbit:
-            orbit = find_orbit(sector_dir, cam, ccd, rms_day)
-
-        row = {
-            "sector": sector,
-            "cam_ccd": f"cam{cam}_ccd{ccd}",
-            "orbit": orbit,
-            "rms_date": rms_day,
-            "ra": ra,
-            "dec": dec,
-            "l": gal_l,
-            "b": gal_b,
-            "suspected source type": "",
-            "notes": "",
-            "plot_file": plot_file_for_html,
-            "lc_file": lc_file,
-            "fcol": fcol,
-            "frow": frow,
-        }
-        row.update(blank_catalog_fields())
-        rows.append(row)
+        row = build_row(plot_file, orbit, root, args.html, phot_cache, existing_metadata)
+        if row is not None:
+            rows.append(row)
+            n_saved += 1
+    if saved_plots:
+        print(f"Included {n_saved} plots from saved orbits (sector*/results/*/multiple)")
 
     merge_existing_metadata(rows, [args.outfile, args.enriched_csv])
 
@@ -457,17 +523,29 @@ def html_color_summary(row):
 
 
 def write_html(outfile, rows):
-    rows = sorted(rows, key=lambda r: (int(r["sector"]), r["cam_ccd"], r["orbit"], r["rms_date"], r["plot_file"]))
-    sectors = []
+    rows = sorted(rows, key=lambda r: (int(r["sector"]), r["orbit"], r["cam_ccd"], r["rms_date"], r["plot_file"]))
+    groups = {}
     for row in rows:
-        if row["sector"] not in sectors:
-            sectors.append(row["sector"])
+        groups.setdefault(row["sector"], {}).setdefault(row["orbit"], []).append(row)
+    sectors = list(groups)
 
     total = len(rows)
     nav_links = " ".join(
         f"""<a href="#sector-{html_escape(sector)}">Sector {html_escape(sector)}</a>"""
         for sector in sectors
     )
+
+    def orbit_id(sector, orbit):
+        return f"sector-{sector}-{orbit or 'unknown'}"
+
+    summary = ""
+    for sector in sectors:
+        orbit_links = ", ".join(
+            f"""<a href="#{html_escape(orbit_id(sector, orbit))}">{html_escape(orbit or "orbit unknown")}</a> {len(orbit_rows)}"""
+            for orbit, orbit_rows in groups[sector].items()
+        )
+        n_sector = sum(len(r) for r in groups[sector].values())
+        summary += f"<li>Sector {html_escape(sector)}: {n_sector} ({orbit_links})</li>\n"
 
     html = """<html>
 <! -- -->
@@ -490,17 +568,34 @@ figcaption { font-size: 14px; }
 <body bgcolor="#ffffff">
 """
     html += f"<h2>Multiple Candidates ({total})</h2>\n"
+    html += f"<p>Updated {datetime.now().strftime('%Y-%m-%d %H:%M')}.</p>\n"
+    if summary:
+        html += f"<ul>\n{summary}</ul>\n"
     if nav_links:
         html += f"<nav>{nav_links}</nav>\n"
 
     for sector in sectors:
-        sector_rows = [r for r in rows if r["sector"] == sector]
+        n_sector = sum(len(r) for r in groups[sector].values())
         html += f"""<section id="sector-{html_escape(sector)}">
-<h3>Sector {html_escape(sector)} ({len(sector_rows)} candidates)</h3>
+<h3>Sector {html_escape(sector)} ({n_sector} candidates)</h3>
 """
-        for row in sector_rows:
-            html += "<figure>\n"
-            html += f"""<figcaption>
+        for orbit, orbit_rows in groups[sector].items():
+            html += (
+                f"""<h4 id="{html_escape(orbit_id(sector, orbit))}">Sector {html_escape(sector)} """
+                f"""{html_escape(orbit or "orbit unknown")} ({len(orbit_rows)} candidates)</h4>\n"""
+            )
+            for row in orbit_rows:
+                html += html_figure(row)
+        html += "</section>\n"
+
+    html += "</body>\n</html>\n"
+    with open(outfile, "w", newline="") as f:
+        f.write(html)
+
+
+def html_figure(row):
+    html = "<figure>\n"
+    html += f"""<figcaption>
 <table>
 <tr><th>sector</th><th>cam_ccd</th><th>orbit</th><th>rms_date</th><th>ra</th><th>dec</th><th>l</th><th>b</th><th>suspected source type</th><th>notes</th></tr>
 <tr>
@@ -528,13 +623,9 @@ figcaption { font-size: 14px; }
 </table>
 {html_escape(row["plot_file"])}
 </figcaption>\n"""
-            html += f"""  <img src="{html_escape(row["plot_file"])}">\n"""
-            html += "</figure>\n"
-        html += "</section>\n"
-
-    html += "</body>\n</html>\n"
-    with open(outfile, "w", newline="") as f:
-        f.write(html)
+    html += f"""  <img loading="lazy" src="{html_escape(row["plot_file"])}">\n"""
+    html += "</figure>\n"
+    return html
 
 
 if __name__ == "__main__":
