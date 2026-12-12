@@ -58,6 +58,12 @@ cd $WORK_DIR && sbatch $TESS_CODE_DIR/orbit_pipeline.sbatch <sector> <orbit>
 Re-plot already processed orbits (light curves exist) and save each orbit:
 sbatch -p nocona -c 8 -t 1-00:00:00 --wrap "bash $TESS_CODE_DIR/reanalyze_orbit.sh <sector> o1a o1b o2a o2b"
 
+Redo an orbit from its daily RMS images onward after the frame rules in
+upstream/tica_finalize_orbit.py change (needs the orbit's difference images, so
+before it is purged; old products are moved to sector<N>/replaced/<orbit>_<date>/):
+bash $TESS_CODE_DIR/redo_orbit.sh <sector> <orbit> --dry-run
+bash $TESS_CODE_DIR/redo_orbit.sh <sector> <orbit>     # submits orbit_pipeline
+
 To keep using the ISIS products instead, source ~/setup_vars.sh as before
 (PHOT_BACKEND then defaults to isis).
 

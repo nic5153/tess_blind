@@ -57,6 +57,12 @@ Step by step:
 Re-plot already processed orbits (no re-download):
   bash reanalyze_orbit.sh 102 o1a o1b
 
+Redo an orbit from its daily RMS images after the frame rules change
+(only before its difference images are purged; old products are moved to
+sector<N>/replaced/):
+  bash redo_orbit.sh 106 o1b --dry-run
+  bash redo_orbit.sh 106 o1b
+
 
 HPCC (TTU nocona)
 ----
