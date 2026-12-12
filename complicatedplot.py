@@ -203,6 +203,28 @@ def choose_peak_time(xvals, yvals, candidate_day):
     return xvals[np.nanargmax(yvals)]
 
 
+def points_in_peak_run(detx, xpeak, tdiff, max_gap_frames=1):
+    """Number of detected points in the run of frames around the peak.
+
+    A run continues while consecutive detections are at most max_gap_frames
+    missed frames apart. A single-frame spike (cosmic ray, glint) plus an
+    unrelated noise point elsewhere in the window is 1, not 2, so it is
+    classed single_ instead of landing among the multiple-point candidates.
+    """
+    detx = np.sort(np.asarray(detx, dtype=float))
+    if detx.size <= 1:
+        return int(detx.size)
+    step = (max_gap_frames + 1.5) * tdiff / 86400.0
+    k = int(np.argmin(np.abs(detx - xpeak)))
+    lo = k
+    while lo > 0 and detx[lo] - detx[lo - 1] <= step:
+        lo -= 1
+    hi = k
+    while hi < detx.size - 1 and detx[hi + 1] - detx[hi] <= step:
+        hi += 1
+    return hi - lo + 1
+
+
 def nearest_date(tref):
     if dates.size == 0:
         return None
@@ -683,7 +705,10 @@ def plot(lcfile):
         axmag.set_ylabel("Difference Tmag")
         axmag.legend()
 
-        numpts = len(detymag)
+        # Legacy: numpts = len(detymag) counted every point above 3x the RMS
+        # anywhere in the window, so one-frame spikes with one unrelated noise
+        # point were classed as multiple-point events.
+        numpts = points_in_peak_run(detxmag, xmax, tdiff)
         if numpts == 0:
             prefix = "flag_"
         trigcand = Time(tpeak + 2457000, format="jd").iso
