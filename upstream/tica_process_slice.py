@@ -78,8 +78,13 @@ ccd_dir = tc.ccd_dir(args.sector, args.cam, args.ccd)
 slice_dir = os.path.join(ccd_dir, args.orbit, args.slice)
 done_path = os.path.join(slice_dir, ".done")
 if os.path.exists(done_path) and not args.force:
-    print(f"SKIP done {slice_dir}")
-    raise SystemExit(0)
+    if os.path.exists(os.path.join(slice_dir, "images.tar")):
+        print(f"SKIP done {slice_dir}")
+        raise SystemExit(0)
+    # A purge that stopped partway (orbit_pipeline before 2026-12-13) deleted
+    # images.tar but left the slice marked done: download and subtract it again.
+    print(f"REDO {slice_dir}: marked done but images.tar is gone; processing again")
+    os.remove(done_path)
 
 orbit_rows = sorted(
     (r for r in tc.read_manifest(args.sector, args.cam, args.ccd) if r["orbit"] == args.orbit),

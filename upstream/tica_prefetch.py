@@ -36,7 +36,9 @@ ccd_dir = tc.ccd_dir(args.sector, args.cam, args.ccd)
 
 wanted = []
 for r in rows:
-    if r["orbit"] in args.orbit and not os.path.exists(os.path.join(ccd_dir, r["orbit"], r["slice"], ".done")):
+    sdir = os.path.join(ccd_dir, r["orbit"], r["slice"])
+    finished = os.path.exists(os.path.join(sdir, ".done")) and os.path.exists(os.path.join(sdir, "images.tar"))
+    if r["orbit"] in args.orbit and not finished:
         wanted.append(r["name"])
 
 # Reference candidates, chosen exactly as tica_make_ref.py chooses them.

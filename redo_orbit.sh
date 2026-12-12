@@ -109,6 +109,32 @@ if [[ ${#purged[@]} -gt 0 && $redownload -eq 0 ]]; then
     echo "       Add --redownload to download and subtract its frames again."
     exit 1
 fi
+# Slices still marked done whose images.tar is gone (a purge that stopped
+# partway, orbit_pipeline before 2026-12-13): the RMS images would silently
+# lack those frames. Upstream (--redownload) processes exactly those slices again.
+lost=()
+for camccd in "${camccds[@]}"; do
+    odir="$base/cam${camccd%%:*}-ccd${camccd##*:}/$orbit"
+    [[ -e "$odir/.purged" ]] && continue
+    n=0
+    for d in "$odir"/slice[0-9]*/; do
+        if [[ -e "$d.done" && ! -e "${d}images.tar" ]]; then
+            n=$((n + 1))
+        fi
+    done
+    if (( n > 0 )); then
+        lost+=("cam${camccd%%:*}-ccd${camccd##*:}: $n slices")
+    fi
+done
+if [[ ${#lost[@]} -gt 0 ]]; then
+    echo "$orbit slices whose difference images were deleted by an interrupted purge:"
+    printf '  %s\n' "${lost[@]}"
+    if [[ $redownload -eq 0 ]]; then
+        echo "ERROR: add --redownload; upstream downloads and subtracts just those slices again."
+        exit 1
+    fi
+    echo "  (upstream will download and subtract them again)"
+fi
 
 echo "Frame selection for sector $sector $orbit (${#camccds[@]} CCDs):"
 for camccd in "${camccds[@]}"; do

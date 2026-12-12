@@ -107,7 +107,10 @@ export TESS_LOCAL_ROOT=/media/$USER/<drive>/tess_blind_data
    (orbit defaults to all half-orbits found under DATA_DIR)
 
    After an orbit is analysed its images.tar files are deleted (PURGE_IMAGES=1,
-   the local default) and the orbit is marked .purged so reruns skip it.
+   the local default) and the orbit is marked .purged so reruns skip it. That
+   step is purge_orbit_images.sh; if it stops partway, finish it by hand:
+     cd $WORK_DIR && bash $TESS_CODE_DIR/purge_orbit_images.sh <sector> <orbit> --dry-run
+     cd $WORK_DIR && bash $TESS_CODE_DIR/purge_orbit_images.sh <sector> <orbit>
 
 3) Or both steps for a whole sector, one half-orbit at a time (disk holds only
    one half-orbit of difference images at once):

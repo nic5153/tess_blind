@@ -327,51 +327,24 @@ fi
 # analysis rebuilds sector*/{single,multiple,flag} and phot.data from scratch.
 bash "$script_dir/save_orbit_results.sh" "$sector" "$orbit"
 
-# Download-process-delete (local runs): once this orbit is analysed, the
-# difference-image tarballs (~18 MB per frame) are no longer needed. With
-# PURGE_IMAGES=1 (default in both setup_vars files) delete them, merge the slice
-# metadata into slice_all/, and mark the orbit .purged so later runs skip it.
-# dates, .quality/.stats.tsv (merged), rms_list_tica, the reference, and
-# everything under sector*/ are kept. To rebuild an orbit: delete its .purged
-# file and slice_all/ and rerun upstream.
+# Download-process-delete: once this orbit is analysed and its results saved,
+# the difference-image tarballs (~18 MB per frame) are no longer needed. With
+# PURGE_IMAGES=1 (default in both setup_vars files) purge_orbit_images.sh
+# merges the slice metadata into slice_all/, marks the orbit .purged so later
+# runs skip it, then deletes the tarballs and slice folders. Each slice holds
+# ~8 small files/dirs (dates, .quality, .stats.tsv, .done, lc dirs), ~200k
+# inodes per sector, hence the merge. dates, .quality, .stats.tsv (merged),
+# rms_list_tica, the reference, and everything under sector*/ are kept. To
+# rebuild a purged orbit: redo_orbit.sh <sector> <orbit> --redownload.
+# It is a separate script, read when this step runs, so a fix to it also
+# reaches jobs that are already queued.
 if [[ "${PURGE_IMAGES:-0}" == "1" ]]; then
     echo ""
     echo "[purge] Deleting $orbit difference-image tarballs (PURGE_IMAGES=1)..."
-    for camccd in "${available_camccds[@]}"; do
-        cam=${camccd%%:*}
-        ccd=${camccd##*:}
-        orbit_dir="$dtarget_base/cam${cam}-ccd${ccd}/$orbit"
-        if [[ "${LOCAL_SLURM:-0}" != "1" && "$(stat -c %U "$orbit_dir" 2>/dev/null)" != "$USER" ]]; then
-            echo "  cam${cam}_ccd${ccd}/$orbit: not owned by $USER (shared data?); not purging"
-            continue
-        fi
-        manifest="$dtarget_base/cam${cam}-ccd${ccd}/manifest.tsv"
-        if [[ -f "$manifest" ]]; then
-            expected=$(awk -v o="$orbit" 'NR>1 && $4==o {print $5}' "$manifest" | sort -u | wc -l)
-            finished=$(find "$orbit_dir" -mindepth 2 -maxdepth 2 -name .done | wc -l)
-            if (( finished < expected )); then
-                echo "  cam${cam}_ccd${ccd}/$orbit: only $finished of $expected slices processed; not purging"
-                continue
-            fi
-        fi
-        before=$(df -Pk "$orbit_dir" | awk 'NR==2 {print $4}')
-        rm -f "$orbit_dir"/slice*/images.tar
-        # Each slice still holds ~8 small files/dirs (dates, .quality, .stats.tsv,
-        # .done, lc dirs): ~200k inodes per sector. Merge the metadata into one
-        # slice_all/ (still matched by the slice*/dates globs) and drop the rest.
-        keep="$orbit_dir/slice_all"
-        mkdir -p "$keep"
-        cat "$orbit_dir"/slice[0-9]*/dates > "$keep/dates" 2>/dev/null || true
-        cat "$orbit_dir"/slice[0-9]*/.quality > "$keep/.quality" 2>/dev/null || true
-        first_stats=$(ls "$orbit_dir"/slice[0-9]*/.stats.tsv 2>/dev/null | head -1)
-        if [[ -n "$first_stats" ]]; then
-            { head -1 "$first_stats"; tail -q -n +2 "$orbit_dir"/slice[0-9]*/.stats.tsv; } > "$keep/.stats.tsv"
-        fi
-        rm -rf "$orbit_dir"/slice[0-9]*
-        touch "$orbit_dir/.purged"
-        after=$(df -Pk "$orbit_dir" | awk 'NR==2 {print $4}')
-        echo "  cam${cam}_ccd${ccd}/$orbit: freed ~$(( (after - before) / 1024 / 1024 )) GB; slice metadata merged into slice_all/"
-    done
+    if ! bash "$script_dir/purge_orbit_images.sh" "$sector" "$orbit"; then
+        echo "WARNING: $orbit purge incomplete (see above); images not purged are kept. To finish:" >&2
+        echo "  cd $PWD && bash $script_dir/purge_orbit_images.sh $sector $orbit" >&2
+    fi
 fi
 
 # HPCC keeps DATA_DIR on scratch, which deletes old files when Lustre fills up.

@@ -18,7 +18,8 @@
 #   MAX_SLICES=3 bash upstream/tica_upstream.sh 40 3 1 o1a   # quick test
 #   FORCE=1 ...                                             # redo finished slices
 #
-# Reruns skip finished slices (.done markers). The reference is built once per
+# Reruns skip finished slices (.done markers), except slices whose images.tar
+# was deleted by an interrupted purge, which are processed again. The reference is built once per
 # sector/CCD from REF_ORBIT (default: the first half-orbit, as in the MIT
 # TESS-transients convention).
 #
@@ -144,12 +145,24 @@ for cam in $cams; do
             if [[ -n "${MAX_SLICES:-}" ]]; then
                 slices=("${slices[@]:0:$MAX_SLICES}")
             fi
+            orbit_path="$DATA_DIR/$sectoruse/cam${cam}-ccd${ccd}/$orbit"
+
+            # A purge that stopped partway (orbit_pipeline before 2026-12-13) can
+            # leave slice_all/ next to the slice folders, and the slice*/dates
+            # globs would then read every frame twice. The slice folders still
+            # hold the originals, so move the merged copy aside (not deleted).
+            if [[ -d "$orbit_path/slice_all" ]] && compgen -G "$orbit_path/slice[0-9]*" > /dev/null; then
+                mv "$orbit_path/slice_all" "$orbit_path/stale_slice_all_$timestamp"
+                echo "  $orbit: moved a leftover slice_all/ from an interrupted purge to stale_slice_all_$timestamp/" \
+                    | tee -a "$log"
+            fi
 
             # Disk guard: frames in unfinished slices x ~18 MB, plus a margin.
-            orbit_path="$DATA_DIR/$sectoruse/cam${cam}-ccd${ccd}/$orbit"
+            # A slice marked done whose images.tar is gone is processed again.
             todo_frames=0
             while read -r sl n; do
-                if [[ " ${slices[*]} " == *" $sl "* && ! -e "$orbit_path/$sl/.done" ]]; then
+                if [[ " ${slices[*]} " == *" $sl "* ]] \
+                        && [[ ! -e "$orbit_path/$sl/.done" || ! -e "$orbit_path/$sl/images.tar" ]]; then
                     todo_frames=$((todo_frames + n))
                 fi
             done < <(awk -v o="$orbit" 'NR>1 && $4==o {n[$5]++} END {for (s in n) print s, n[s]}' "$manifest")
@@ -168,7 +181,7 @@ for cam in $cams; do
             printf '%s\n' "${slices[@]}" | xargs -P "$NPROC" -I{} bash -c '
                 python "$0/tica_process_slice.py" --sector "$1" --cam "$2" --ccd "$3" \
                     --orbit "$4" --slice "{}" $5 || echo "FAILED: $4/{}"
-            ' "$script_dir" "$sector" "$cam" "$ccd" "$orbit" "$force_flag" 2>&1 | tee -a "$log" | grep -E "Done|FAILED|SKIP|ERROR|Traceback" || true
+            ' "$script_dir" "$sector" "$cam" "$ccd" "$orbit" "$force_flag" 2>&1 | tee -a "$log" | grep -E "Done|REDO|FAILED|SKIP|ERROR|Traceback" || true
 
             if ! python "$script_dir/tica_finalize_orbit.py" --sector "$sector" --cam "$cam" \
                     --ccd "$ccd" --orbit "$orbit" 2>&1 | tee -a "$log"; then

@@ -68,6 +68,11 @@ Its difference images already purged? Download and subtract them again first
 orbit_pipeline):
   bash redo_orbit.sh 106 o1a --redownload --after 26785066
 
+Finish a purge that stopped partway (images of an analysed orbit not deleted;
+refuses while upstream/pipeline jobs are queued unless --force):
+  cd $WORK_DIR && bash $TESS_CODE_DIR/purge_orbit_images.sh 106 o2a --dry-run
+  cd $WORK_DIR && bash $TESS_CODE_DIR/purge_orbit_images.sh 106 o2a
+
 
 HPCC (TTU nocona)
 ----
