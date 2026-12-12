@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Redo one half-orbit from its daily RMS images onward, using the difference
-# images still on disk (before orbit_pipeline purged them). Use it after the
-# frame rules in upstream/tica_finalize_orbit.py change:
+# Redo one half-orbit from its daily RMS images onward after the frame rules in
+# upstream/tica_finalize_orbit.py change:
 #   1. tica_finalize_orbit.py re-selects the frames for the RMS images
 #   2. the orbit's old RMS images, source lists, candidate light curves and
 #      saved results are moved aside (not deleted) to
@@ -10,30 +9,74 @@
 #      curves -> plots -> results -> purge), submitted with sbatch on HPCC
 #      (job id printed), run here locally.
 #
-#   source setup_vars_hpcc.sh   (or setup_vars_local.sh)
-#   bash redo_orbit.sh <sector> <orbit> --dry-run   # what the frame rules change
-#   bash redo_orbit.sh <sector> <orbit>
+# If orbit_pipeline already purged the orbit's difference images, add
+# --redownload: the purged orbit folders (frame lists, slice metadata) are also
+# moved aside, to sector<N>/replaced/<orbit>_<date>/upstream/, and upstream
+# (download -> subtract against the existing reference) runs again before
+# orbit_pipeline. The manifest, reference and PSF model are reused.
 #
-# Refuses if any cam/ccd of the orbit was already purged (the difference images
-# are gone; rerun upstream for it instead).
+#   source setup_vars_hpcc.sh   (or setup_vars_local.sh)
+#   bash redo_orbit.sh <sector> <orbit> --dry-run       # what the frame rules change
+#   bash redo_orbit.sh <sector> <orbit>
+#   bash redo_orbit.sh <sector> <orbit> --redownload [--after JOBID]
+#
+# --after JOBID (HPCC): the jobs wait until that job has ended, e.g. the last
+# orbit_pipeline of a sector that is still running, so that two orbits never
+# run orbit_pipeline at the same time. UPSTREAM_PARALLEL (default 8) CCDs are
+# downloaded at once.
 
 set -eo pipefail
 
-if [[ $# -lt 2 || $# -gt 3 || ( $# -eq 3 && "$3" != "--dry-run" ) ]]; then
-    echo "Usage: bash $0 <sector> <orbit> [--dry-run]"
+usage() {
+    echo "Usage: bash $0 <sector> <orbit> [--dry-run] [--redownload] [--after JOBID]"
+}
+
+args=()
+dry_run=0
+redownload=0
+after=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --dry-run)    dry_run=1; shift ;;
+        --redownload) redownload=1; shift ;;
+        --after)      [[ $# -ge 2 ]] || { echo "ERROR: --after needs a job id"; exit 1; }
+                      after=$2; shift 2 ;;
+        --after=*)    after=${1#*=}; shift ;;
+        -h|--help)    usage; exit 0 ;;
+        -*)           echo "ERROR: unknown option $1"; usage; exit 1 ;;
+        *)            args+=("$1"); shift ;;
+    esac
+done
+if [[ ${#args[@]} -ne 2 ]]; then
+    usage
     exit 1
 fi
-sector=$1
-orbit=$2
-dry_run=0
-[[ "${3:-}" == "--dry-run" ]] && dry_run=1
-if [[ ! "$orbit" =~ ^o[0-9][ab]$ ]]; then
-    echo "ERROR: orbit must look like o1a, o1b, o2a, o2b"
+sector=${args[0]}
+orbit=${args[1]}
+if [[ ! "$sector" =~ ^[0-9]+$ || ! "$orbit" =~ ^o[0-9][ab]$ ]]; then
+    echo "ERROR: sector must be a number and orbit look like o1a, o1b, o2a, o2b"
+    exit 1
+fi
+if [[ -n "$after" && ! "$after" =~ ^[0-9]+$ ]]; then
+    echo "ERROR: --after takes a SLURM job id (a number)"
     exit 1
 fi
 if [[ -z "${DATA_DIR:-}" || -z "${WORK_DIR:-}" || -z "${TESS_CODE_DIR:-}" ]]; then
     echo "ERROR: run 'source setup_vars_hpcc.sh' (or setup_vars_local.sh) first"
     exit 1
+fi
+# HPCC: never move or write anything outside your own data folders (a shell
+# where the old ~/setup_vars.sh set DATA_DIR to a shared tree).
+if [[ "${LOCAL_SLURM:-0}" != "1" ]]; then
+    for pair in "$DATA_DIR:${TESS_SCRATCH:-}" "$WORK_DIR:${TESS_ROOT:-}"; do
+        path=${pair%%:*}
+        root=${pair#*:}
+        if [[ -z "$root" || "$path" != "$root"/* ]]; then
+            echo "ERROR: $path is outside ${root:-TESS_SCRATCH/TESS_ROOT}."
+            echo "       Run 'source setup_vars_hpcc.sh' again (after any other setup file) and retry."
+            exit 1
+        fi
+    done
 fi
 
 base="$DATA_DIR/$(printf "s%04d" "$sector")"
@@ -46,20 +89,17 @@ for cam in 1 2 3 4; do
     for ccd in 1 2 3 4; do
         odir="$base/cam${cam}-ccd${ccd}/$orbit"
         [[ -d "$odir" ]] || continue
-        if [[ -e "$odir/.purged" ]]; then
-            purged+=("cam${cam}-ccd${ccd}")
-        else
-            camccds+=("${cam}:${ccd}")
-        fi
+        camccds+=("${cam}:${ccd}")
+        [[ -e "$odir/.purged" ]] && purged+=("${cam}:${ccd}")
     done
 done
-if [[ ${#purged[@]} -gt 0 ]]; then
-    echo "ERROR: $orbit difference images already purged for: ${purged[*]}"
-    echo "       Rerun upstream for this orbit instead (it re-downloads the frames)."
-    exit 1
-fi
 if [[ ${#camccds[@]} -eq 0 ]]; then
     echo "ERROR: no $orbit directories under $base"
+    exit 1
+fi
+if [[ ${#purged[@]} -gt 0 && $redownload -eq 0 ]]; then
+    echo "ERROR: $orbit difference images already purged for ${#purged[@]} CCD(s)."
+    echo "       Add --redownload to download and subtract its frames again."
     exit 1
 fi
 
@@ -69,6 +109,11 @@ for camccd in "${camccds[@]}"; do
         --cam "${camccd%%:*}" --ccd "${camccd##*:}" --orbit "$orbit" --dry-run
 done
 if [[ $dry_run -eq 1 ]]; then
+    if [[ $redownload -eq 1 ]]; then
+        echo ""
+        echo "With --redownload: ${#purged[@]} purged $orbit folder(s) would be moved aside and upstream"
+        echo "rerun for ${#camccds[@]} CCD(s)${after:+ after job $after}, then orbit_pipeline."
+    fi
     echo "(dry run: nothing changed)"
     exit 0
 fi
@@ -96,11 +141,37 @@ photdata_for() {
     echo "$current"
 }
 
+# Light curves named in other orbits' saved candidate lists for this CCD. Two
+# half-orbits sharing a day (e.g. 4240 in o1a and o1b) can give two candidates
+# the same lc file name; such a file holds both orbits' rows.
+other_orbit_lcs() {
+    local cam=$1 ccd=$2 f
+    for f in "$sdir"/results/*/phot.data.cam${cam}_ccd${ccd}; do
+        [[ -e "$f" && "$f" != "$sdir/results/$orbit/"* ]] || continue
+        awk '{print $5}' "$f"
+    done
+}
+
 # Check every CCD before moving anything.
 declare -A photdata
+shared_total=0
 for camccd in "${camccds[@]}"; do
     photdata[$camccd]=$(photdata_for "${camccd%%:*}" "${camccd##*:}")
+    pf=${photdata[$camccd]}
+    [[ -n "$pf" ]] || continue
+    shared=$(comm -12 <(awk '{print $5}' "$pf" | sort -u) \
+                      <(other_orbit_lcs "${camccd%%:*}" "${camccd##*:}" | sort -u))
+    if [[ -n "$shared" ]]; then
+        n=$(wc -l <<< "$shared")
+        echo "ERROR: cam${camccd%%:*}_ccd${camccd##*:}: $n light curve(s) also belong to another orbit:" >&2
+        head -5 <<< "$shared" | sed 's/^/         /' >&2
+        shared_total=$((shared_total + n))
+    fi
 done
+if [[ $shared_total -gt 0 ]]; then
+    echo "Nothing was moved. Those files mix two orbits' photometry; sort them out first." >&2
+    exit 1
+fi
 
 stamp=$(date +%Y%m%d_%H%M%S)
 rep="$sdir/replaced/${orbit}_${stamp}"
@@ -136,6 +207,41 @@ if [[ -d "$sdir/results/$orbit" ]]; then
     echo "  results/$orbit moved"
 fi
 
+if [[ $redownload -eq 1 ]]; then
+    for camccd in "${purged[@]}"; do
+        cam=${camccd%%:*}
+        ccd=${camccd##*:}
+        mkdir -p "$rep/upstream/cam${cam}-ccd${ccd}"
+        mv "$base/cam${cam}-ccd${ccd}/$orbit" "$rep/upstream/cam${cam}-ccd${ccd}/$orbit"
+    done
+    echo "  ${#purged[@]} purged $orbit folder(s) (frame lists, slice metadata) moved to $rep/upstream/"
+
+    echo ""
+    if [[ "${LOCAL_SLURM:-0}" == "1" ]]; then
+        [[ -n "$after" ]] && echo "(--after is for HPCC; running now)"
+        for camccd in "${camccds[@]}"; do
+            bash "$TESS_CODE_DIR/upstream/tica_upstream.sh" "$sector" "${camccd%%:*}" "${camccd##*:}" "$orbit"
+        done
+        (cd "$WORK_DIR" && bash "$TESS_CODE_DIR/orbit_pipeline.sbatch" "$sector" "$orbit")
+    else
+        tasks=()
+        for camccd in "${camccds[@]}"; do
+            tasks+=($(( 4 * (${camccd%%:*} - 1) + ${camccd##*:} - 1 )))
+        done
+        array="$(IFS=,; echo "${tasks[*]}")%${UPSTREAM_PARALLEL:-8}"
+        mkdir -p "$LOG_DIR"
+        up=$(sbatch --parsable --array="$array" ${after:+--dependency=afterany:$after} \
+            --output="$LOG_DIR/%x.o%A_%a" --error="$LOG_DIR/%x.e%A_%a" \
+            "$TESS_CODE_DIR/upstream/tica_upstream.sbatch" "$sector" "$orbit")
+        pipe=$(sbatch --parsable --dependency=afterany:"$up" --chdir="$WORK_DIR" \
+            --output="$LOG_DIR/%x.o%j" --error="$LOG_DIR/%x.e%j" \
+            "$TESS_CODE_DIR/orbit_pipeline.sbatch" "$sector" "$orbit")
+        echo "Submitted sector $sector $orbit: upstream job $up${after:+ (waits for job $after)} -> orbit_pipeline job $pipe"
+        echo "  logs: $LOG_DIR/tica_upstream.o${up}_*  $LOG_DIR/orbit_tess_pipeline.o$pipe"
+    fi
+    exit 0
+fi
+
 echo ""
 echo "Applying the frame rules:"
 for camccd in "${camccds[@]}"; do
@@ -149,8 +255,9 @@ if [[ "${LOCAL_SLURM:-0}" == "1" ]]; then
     (cd "$WORK_DIR" && bash "$TESS_CODE_DIR/orbit_pipeline.sbatch" "$sector" "$orbit")
 else
     mkdir -p "$LOG_DIR"
-    job=$(sbatch --parsable --chdir="$WORK_DIR" --output="$LOG_DIR/%x.o%j" --error="$LOG_DIR/%x.e%j" \
+    job=$(sbatch --parsable ${after:+--dependency=afterany:$after} --chdir="$WORK_DIR" \
+        --output="$LOG_DIR/%x.o%j" --error="$LOG_DIR/%x.e%j" \
         "$TESS_CODE_DIR/orbit_pipeline.sbatch" "$sector" "$orbit")
-    echo "Submitted orbit_pipeline for sector $sector $orbit: job $job"
+    echo "Submitted orbit_pipeline for sector $sector $orbit: job $job${after:+ (waits for job $after)}"
     echo "  log: $LOG_DIR/orbit_tess_pipeline.o$job"
 fi

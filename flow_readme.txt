@@ -63,6 +63,11 @@ upstream/tica_finalize_orbit.py change (needs the orbit's difference images, so
 before it is purged; old products are moved to sector<N>/replaced/<orbit>_<date>/):
 bash $TESS_CODE_DIR/redo_orbit.sh <sector> <orbit> --dry-run
 bash $TESS_CODE_DIR/redo_orbit.sh <sector> <orbit>     # submits orbit_pipeline
+If the orbit was already purged, --redownload also moves its purged folders
+(frame lists, slice metadata) to replaced/<orbit>_<date>/upstream/ and reruns
+upstream (download + subtraction against the existing reference) first;
+--after <jobid> makes the jobs wait for a job that is still running:
+bash $TESS_CODE_DIR/redo_orbit.sh <sector> <orbit> --redownload --after <jobid>
 
 To keep using the ISIS products instead, source ~/setup_vars.sh as before
 (PHOT_BACKEND then defaults to isis).

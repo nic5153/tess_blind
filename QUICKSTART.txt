@@ -60,10 +60,13 @@ Re-plot already processed orbits (no re-download):
   bash reanalyze_orbit.sh 102 o1a o1b
 
 Redo an orbit from its daily RMS images after the frame rules change
-(only before its difference images are purged; old products are moved to
-sector<N>/replaced/):
+(old products are moved to sector<N>/replaced/<orbit>_<date>/, not deleted):
   bash redo_orbit.sh 106 o1b --dry-run
   bash redo_orbit.sh 106 o1b
+Its difference images already purged? Download and subtract them again first
+(HPCC: --after <jobid> waits for a job still running, e.g. the sector's last
+orbit_pipeline):
+  bash redo_orbit.sh 106 o1a --redownload --after 26785066
 
 
 HPCC (TTU nocona)
@@ -94,6 +97,8 @@ that window stops it):
   # "Address already in use": someone else has 8765 on that login node; use another number (both places)
 Rebuild the page by hand (e.g. after typing notes into multiple_candidates.csv):
   cd $WORK_DIR && python $TESS_CODE_DIR/export_multiple_candidates.py
+  # each new candidate is also looked up in IMCCE SkyBoT (known asteroids at
+  # the peak time, as seen from TESS); CHECK_ASTEROIDS=0 or --no-asteroids skips it
 
 A sector started before images moved to scratch (sector 102) still has its
 images in /lustre/work; point the temporary side there before sourcing:

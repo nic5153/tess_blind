@@ -22,12 +22,15 @@ try:
 except ImportError:
     tess_stars2px_reverse_function_entry = None
 
+from asteroid_check import ASTEROID_FIELDNAMES, check_rows as check_asteroids
+
 
 BASE_FIELDNAMES = [
     "sector",
     "cam_ccd",
     "orbit",
     "rms_date",
+    "peak_time",
     "ra",
     "dec",
     "l",
@@ -111,6 +114,15 @@ def parse_args():
         help=(
             "Optional catalog-enriched CSV to merge into the CSV/HTML output "
             "when it exists. Default: multiple_candidates_enriched.csv"
+        ),
+    )
+    parser.add_argument(
+        "--no-asteroids",
+        action="store_true",
+        default=os.environ.get("CHECK_ASTEROIDS", "1") == "0",
+        help=(
+            "Skip the known-asteroid lookup (IMCCE SkyBoT, needs internet) for "
+            "candidates not checked yet. Also off with CHECK_ASTEROIDS=0."
         ),
     )
     parser.add_argument(
@@ -350,6 +362,10 @@ def merge_existing_metadata(rows, paths):
         for field in preserve_fields:
             if field in previous and previous[field] != "":
                 row[field] = previous[field]
+        # Keep an earlier asteroid lookup only if it was for the same peak time.
+        if previous.get("asteroid_status", "") and previous.get("peak_time", "") == row.get("peak_time", ""):
+            for field in ASTEROID_FIELDNAMES:
+                row[field] = previous.get(field, "")
         for field in RECOVERABLE_FIELDNAMES:
             if row.get(field, "") == "" and previous.get(field, "") != "":
                 row[field] = previous[field]
@@ -430,6 +446,8 @@ def build_row(plot_file, saved_orbit, root, html_file, phot_cache, existing_meta
         "cam_ccd": f"cam{cam}_ccd{ccd}",
         "orbit": orbit,
         "rms_date": rms_day,
+        # UTC time of the brightest frame (complicatedplot.py's "peak").
+        "peak_time": plot_metadata.get("peak_iso", "") if plot_metadata is not None else "",
         "ra": ra,
         "dec": dec,
         "l": gal_l,
@@ -442,6 +460,7 @@ def build_row(plot_file, saved_orbit, root, html_file, phot_cache, existing_meta
         "frow": frow,
     }
     row.update(blank_catalog_fields())
+    row.update({field: "" for field in ASTEROID_FIELDNAMES})
     return row
 
 
@@ -476,8 +495,10 @@ def main():
         print(f"Included {n_saved} plots from saved orbits (sector*/results/*/multiple)")
 
     merge_existing_metadata(rows, [args.outfile, args.enriched_csv])
+    if not args.no_asteroids:
+        check_asteroids(rows)
 
-    fieldnames = BASE_FIELDNAMES + CATALOG_FIELDNAMES
+    fieldnames = BASE_FIELDNAMES + CATALOG_FIELDNAMES + ASTEROID_FIELDNAMES
     with open(args.outfile, "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         writer.writeheader()
@@ -538,14 +559,21 @@ def write_html(outfile, rows):
     def orbit_id(sector, orbit):
         return f"sector-{sector}-{orbit or 'unknown'}"
 
+    def asteroid_note(group_rows):
+        n = n_asteroids(group_rows)
+        return f", {n} on a known asteroid" if n else ""
+
     summary = ""
     for sector in sectors:
         orbit_links = ", ".join(
             f"""<a href="#{html_escape(orbit_id(sector, orbit))}">{html_escape(orbit or "orbit unknown")}</a> {len(orbit_rows)}"""
             for orbit, orbit_rows in groups[sector].items()
         )
-        n_sector = sum(len(r) for r in groups[sector].values())
-        summary += f"<li>Sector {html_escape(sector)}: {n_sector} ({orbit_links})</li>\n"
+        sector_rows = [r for orbit_rows in groups[sector].values() for r in orbit_rows]
+        summary += (
+            f"<li>Sector {html_escape(sector)}: {len(sector_rows)} ({orbit_links})"
+            f"{html_escape(asteroid_note(sector_rows))}</li>\n"
+        )
 
     html = """<html>
 <! -- -->
@@ -563,6 +591,7 @@ section { break-before: page; page-break-before: always; margin-bottom: 3em; }
 section:first-of-type { break-before: auto; page-break-before: auto; }
 figure { margin-bottom: 2em; }
 figcaption { font-size: 14px; }
+.asteroid { color: #a00000; font-weight: bold; margin: 0 0 4px 0; }
 </style>
 </head>
 <body bgcolor="#ffffff">
@@ -582,7 +611,8 @@ figcaption { font-size: 14px; }
         for orbit, orbit_rows in groups[sector].items():
             html += (
                 f"""<h4 id="{html_escape(orbit_id(sector, orbit))}">Sector {html_escape(sector)} """
-                f"""{html_escape(orbit or "orbit unknown")} ({len(orbit_rows)} candidates)</h4>\n"""
+                f"""{html_escape(orbit or "orbit unknown")} ({len(orbit_rows)} candidates"""
+                f"""{html_escape(asteroid_note(orbit_rows))})</h4>\n"""
             )
             for row in orbit_rows:
                 html += html_figure(row)
@@ -593,8 +623,33 @@ figcaption { font-size: 14px; }
         f.write(html)
 
 
+def html_asteroid_summary(row):
+    status = str(row.get("asteroid_status", ""))
+    match = row.get("asteroid_match", "")
+    dist = row.get("asteroid_dist_arcsec", "")
+    vmag = row.get("asteroid_vmag", "")
+    vtext = f", V={vmag}" if vmag else ""
+    if status == "match":
+        return f"{match}, {dist}\" away{vtext}"
+    if status == "nearby":
+        return f"none on it (closest: {match}, {dist}\" away{vtext})"
+    if status == "none":
+        return "none known nearby"
+    if status.startswith("error"):
+        return "lookup failed (retried at the next export)"
+    if status == "no peak time":
+        return "not checked (no peak time)"
+    return "not checked"
+
+
+def n_asteroids(rows):
+    return sum(str(r.get("asteroid_status", "")) == "match" for r in rows)
+
+
 def html_figure(row):
     html = "<figure>\n"
+    if row.get("asteroid_status") == "match":
+        html += f"""<p class="asteroid">Known asteroid at the peak: {html_escape(html_asteroid_summary(row))}</p>\n"""
     html += f"""<figcaption>
 <table>
 <tr><th>sector</th><th>cam_ccd</th><th>orbit</th><th>rms_date</th><th>ra</th><th>dec</th><th>l</th><th>b</th><th>suspected source type</th><th>notes</th></tr>
@@ -620,6 +675,7 @@ def html_figure(row):
 <td>{html_escape(row.get("des_dist_arcsec", ""))}</td>
 <td>{html_escape(row.get("decaps_dist_arcsec", ""))}</td>
 </tr>
+<tr><th colspan="2">peak (UTC)</th><td colspan="2">{html_escape(row.get("peak_time", ""))}</td><th colspan="2">known asteroid at peak</th><td colspan="4">{html_escape(html_asteroid_summary(row))}</td></tr>
 </table>
 {html_escape(row["plot_file"])}
 </figcaption>\n"""
