@@ -77,6 +77,13 @@ if [[ "${LOCAL_SLURM:-0}" != "1" ]]; then
             exit 1
         fi
     done
+    # Check --after before moving anything: sbatch refuses a dependency on a
+    # job Slurm no longer remembers, and that would come after the moves.
+    if [[ -n "$after" ]] && ! scontrol show job "$after" >/dev/null 2>&1; then
+        echo "ERROR: Slurm does not know job $after (finished a while ago, or a typo)."
+        echo "       If it is done, run again without --after. Nothing was moved."
+        exit 1
+    fi
 fi
 
 base="$DATA_DIR/$(printf "s%04d" "$sector")"
@@ -232,7 +239,14 @@ if [[ $redownload -eq 1 ]]; then
         mkdir -p "$LOG_DIR"
         up=$(sbatch --parsable --array="$array" ${after:+--dependency=afterany:$after} \
             --output="$LOG_DIR/%x.o%A_%a" --error="$LOG_DIR/%x.e%A_%a" \
-            "$TESS_CODE_DIR/upstream/tica_upstream.sbatch" "$sector" "$orbit")
+            "$TESS_CODE_DIR/upstream/tica_upstream.sbatch" "$sector" "$orbit") || up=""
+        if [[ -z "$up" ]]; then
+            echo "ERROR: sbatch refused the upstream job. The old $orbit products are already in"
+            echo "       $rep; submit by hand (nothing else needs undoing):"
+            echo "  sbatch --array=$array --output=$LOG_DIR/%x.o%A_%a --error=$LOG_DIR/%x.e%A_%a $TESS_CODE_DIR/upstream/tica_upstream.sbatch $sector $orbit"
+            echo "  then: sbatch --dependency=afterany:<that job id> --chdir=$WORK_DIR $TESS_CODE_DIR/orbit_pipeline.sbatch $sector $orbit"
+            exit 1
+        fi
         pipe=$(sbatch --parsable --dependency=afterany:"$up" --chdir="$WORK_DIR" \
             --output="$LOG_DIR/%x.o%j" --error="$LOG_DIR/%x.e%j" \
             "$TESS_CODE_DIR/orbit_pipeline.sbatch" "$sector" "$orbit")
