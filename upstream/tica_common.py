@@ -411,3 +411,55 @@ def fits_bytes(data, header):
     buf = io.BytesIO()
     fits.PrimaryHDU(data=data, header=header).writeto(buf)
     return buf.getvalue()
+
+
+def image_compress():
+    """IMAGE_COMPRESS: how the difference images in images.tar are stored.
+      off       plain FITS (default)
+      lossless  tile-compressed GZIP_2, bit-for-bit identical (~15% smaller)
+      q<N>      RICE quantized at (pixel noise)/N, as fpack -q N does; adds
+                noise of 1/(N*sqrt(12)) of the image noise (q16: ~80% smaller,
+                +0.02% noise; q4: ~85% smaller, +0.3% noise). Exact zeros
+                (masked pixels, zeroed columns) stay exactly zero.
+    Returns None, "lossless" or "q<N>"."""
+    value = os.environ.get("IMAGE_COMPRESS", "").strip().lower()
+    if value in ("", "off", "none", "0"):
+        return None
+    if value == "lossless":
+        return value
+    if value.startswith("q"):
+        try:
+            q = float(value[1:])
+        except ValueError:
+            q = 0.0
+        if q > 0:
+            return f"q{q:g}"
+    raise SystemExit(f"ERROR: IMAGE_COMPRESS must be off, lossless or q<N> (e.g. q16), not {value!r}")
+
+
+def image_bytes(data, header, mode=None):
+    """FITS bytes of an image, tile-compressed per image_compress() when mode
+    is set (an empty primary HDU, then the compressed image in HDU 1; read it
+    back with image_hdu)."""
+    if mode is None:
+        return fits_bytes(data, header)
+    if mode == "lossless":
+        opts = dict(compression_type="GZIP_2", quantize_level=0.0)
+    else:
+        # SUBTRACTIVE_DITHER_2: dithered quantization (unbiased) that keeps
+        # zero-valued pixels exactly zero; seed from the data: reproducible.
+        opts = dict(compression_type="RICE_1", quantize_level=float(mode[1:]),
+                    quantize_method=2, dither_seed=-1)
+    header = header.copy()
+    for key in ("BSCALE", "BZERO", "BLANK"):  # data are float32 already
+        header.remove(key, ignore_missing=True)
+    header["IMGCOMP"] = (mode, "images.tar storage: lossless or RICE q<N>")
+    buf = io.BytesIO()
+    fits.HDUList([fits.PrimaryHDU(), fits.CompImageHDU(data=data, header=header, **opts)]).writeto(buf)
+    return buf.getvalue()
+
+
+def image_hdu(hdul):
+    """The image HDU of a slice member: HDU 0 for plain FITS, HDU 1 when
+    tile-compressed (IMAGE_COMPRESS)."""
+    return hdul[1] if hdul[0].data is None and len(hdul) > 1 else hdul[0]

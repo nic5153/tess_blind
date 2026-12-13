@@ -257,6 +257,11 @@ def fits_from_tar(tar_path, target_names):
     return out
 
 
+def image_hdu(hdul):
+    # HDU 1 when the slice images are stored tile-compressed (IMAGE_COMPRESS)
+    return hdul[1] if hdul[0].data is None and len(hdul) > 1 else hdul[0]
+
+
 def load_detection_images(tref, scale):
     det = nearest_date(tref)
     if det is None:
@@ -276,9 +281,9 @@ def load_detection_images(tref, scale):
         loose_interp = os.path.join(slice_dir, interp_name)
         if os.path.exists(loose_conv) and os.path.exists(loose_interp):
             with fits.open(loose_interp) as hdul:
-                header = hdul[0].header
+                header = image_hdu(hdul).header
             with fits.open(loose_conv) as hdul:
-                data = -hdul[0].data / scale
+                data = -image_hdu(hdul).data / scale
             return data, header, det
 
         tar_path = os.path.join(slice_dir, "images.tar")
@@ -288,9 +293,9 @@ def load_detection_images(tref, scale):
         if conv_name not in packed or interp_name not in packed:
             continue
         with fits.open(io.BytesIO(packed[interp_name])) as hdul:
-            header = hdul[0].header
+            header = image_hdu(hdul).header
         with fits.open(io.BytesIO(packed[conv_name])) as hdul:
-            data = -hdul[0].data / scale
+            data = -image_hdu(hdul).data / scale
         return data, header, det
 
     raise RuntimeError(f"Could not find conv/interp image for {target_name}")

@@ -126,7 +126,16 @@ PURGE_IMAGES=0          keep difference images after analysis (uses much more di
 MAX_SLICES=3            process only the first N slices (testing)
 FORCE=1                 redo slices that are already finished
 COMPRESS_Q=4            lossy fpack test; writes a separate tica_q4/ + photometry_q4/ tree
+IMAGE_COMPRESS=q16      store difference images compressed (same as --compress on
+                        run_sector_hpcc.sh / run_sector_local.sh / redo_orbit.sh):
+                          off       plain FITS, ~18 MB per frame (default)
+                          lossless  bit-identical, ~15% smaller
+                          q16       ~80% smaller; adds 1.8% of the pixel noise in
+                                    quadrature (+0.02%); zeros stay exact
+                          q4        ~85% smaller; +0.3% noise
+                        Needs PHOT_BACKEND=python (the default in both setup files).
 SUB_MODE=adjacent       subtract the neighbouring frame instead of the reference
 PHOT_RESUME=1           pipeline: measure only slices without photometry, then merge
 
-Disk: ~50 GB per CCD per half-orbit (200-s cadence) while it is processed.
+Disk: ~50 GB per CCD per half-orbit (200-s cadence) while it is processed
+(~10 GB with IMAGE_COMPRESS=q16).

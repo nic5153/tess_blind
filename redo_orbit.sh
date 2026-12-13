@@ -18,7 +18,11 @@
 #   source setup_vars_hpcc.sh   (or setup_vars_local.sh)
 #   bash redo_orbit.sh <sector> <orbit> --dry-run       # what the frame rules change
 #   bash redo_orbit.sh <sector> <orbit>
-#   bash redo_orbit.sh <sector> <orbit> --redownload [--after JOBID]
+#   bash redo_orbit.sh <sector> <orbit> --redownload [--after JOBID] [--compress MODE]
+#
+# --compress MODE (with --redownload): store the new difference images as off
+# (default, plain FITS), lossless (bit-identical, ~15% smaller) or q<N>, e.g.
+# q16 (~80% smaller, adds 1.8% of the noise in quadrature); sets IMAGE_COMPRESS.
 #
 # --after JOBID (HPCC): the jobs wait until that job has ended, e.g. the last
 # orbit_pipeline of a sector that is still running, so that two orbits never
@@ -28,7 +32,7 @@
 set -eo pipefail
 
 usage() {
-    echo "Usage: bash $0 <sector> <orbit> [--dry-run] [--redownload] [--after JOBID]"
+    echo "Usage: bash $0 <sector> <orbit> [--dry-run] [--redownload] [--after JOBID] [--compress off|lossless|q<N>]"
 }
 
 args=()
@@ -42,6 +46,9 @@ while [[ $# -gt 0 ]]; do
         --after)      [[ $# -ge 2 ]] || { echo "ERROR: --after needs a job id"; exit 1; }
                       after=$2; shift 2 ;;
         --after=*)    after=${1#*=}; shift ;;
+        --compress)   [[ $# -ge 2 ]] || { echo "ERROR: --compress needs off, lossless or q<N>"; exit 1; }
+                      export IMAGE_COMPRESS=$2; shift 2 ;;
+        --compress=*) export IMAGE_COMPRESS=${1#*=}; shift ;;
         -h|--help)    usage; exit 0 ;;
         -*)           echo "ERROR: unknown option $1"; usage; exit 1 ;;
         *)            args+=("$1"); shift ;;
@@ -59,6 +66,10 @@ if [[ ! "$sector" =~ ^[0-9]+$ || ! "$orbit" =~ ^o[0-9][ab]$ ]]; then
 fi
 if [[ -n "$after" && ! "$after" =~ ^[0-9]+$ ]]; then
     echo "ERROR: --after takes a SLURM job id (a number)"
+    exit 1
+fi
+if [[ ! "${IMAGE_COMPRESS:-off}" =~ ^(off|none|0|lossless|q[0-9]*\.?[0-9]+)$ ]]; then
+    echo "ERROR: --compress takes off, lossless or q<N> such as q16 (got '$IMAGE_COMPRESS')"
     exit 1
 fi
 if [[ -z "${DATA_DIR:-}" || -z "${WORK_DIR:-}" || -z "${TESS_CODE_DIR:-}" ]]; then
@@ -269,7 +280,7 @@ if [[ $redownload -eq 1 ]]; then
         if [[ -z "$up" ]]; then
             echo "ERROR: sbatch refused the upstream job. The old $orbit products are already in"
             echo "       $rep; submit by hand (nothing else needs undoing):"
-            echo "  sbatch --array=$array --output=$LOG_DIR/%x.o%A_%a --error=$LOG_DIR/%x.e%A_%a $TESS_CODE_DIR/upstream/tica_upstream.sbatch $sector $orbit"
+            echo "  ${IMAGE_COMPRESS:+IMAGE_COMPRESS=$IMAGE_COMPRESS }sbatch --array=$array --output=$LOG_DIR/%x.o%A_%a --error=$LOG_DIR/%x.e%A_%a $TESS_CODE_DIR/upstream/tica_upstream.sbatch $sector $orbit"
             echo "  then: sbatch --dependency=afterany:<that job id> --chdir=$WORK_DIR $TESS_CODE_DIR/orbit_pipeline.sbatch $sector $orbit"
             exit 1
         fi
@@ -277,6 +288,7 @@ if [[ $redownload -eq 1 ]]; then
             --output="$LOG_DIR/%x.o%j" --error="$LOG_DIR/%x.e%j" \
             "$TESS_CODE_DIR/orbit_pipeline.sbatch" "$sector" "$orbit")
         echo "Submitted sector $sector $orbit: upstream job $up${after:+ (waits for job $after)} -> orbit_pipeline job $pipe"
+        echo "  new difference images stored: IMAGE_COMPRESS=${IMAGE_COMPRESS:-off}"
         echo "  logs: $LOG_DIR/tica_upstream.o${up}_*  $LOG_DIR/orbit_tess_pipeline.o$pipe"
     fi
     exit 0

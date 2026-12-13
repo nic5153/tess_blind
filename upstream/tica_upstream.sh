@@ -15,6 +15,13 @@
 #   bash upstream/tica_upstream.sh 40 all all o1a      # whole focal plane, o1a
 #   bash upstream/tica_upstream.sh 40                  # everything in sector 40
 #   COMPRESS_Q=4 bash upstream/tica_upstream.sh 40 3 1 o1a   # fpack q=4 test tree
+#   IMAGE_COMPRESS=lossless bash upstream/tica_upstream.sh ... # store images compressed
+#
+# IMAGE_COMPRESS (or --compress on run_sector_*.sh / redo_orbit.sh) sets how the
+# difference images in images.tar are stored: off (default, plain FITS),
+# lossless (bit-identical, ~15% smaller) or q<N> (fpack-style RICE quantized at
+# noise/N: q16 ~80% smaller, adds 1.8% of the noise in quadrature, i.e. +0.02%).
+# Slices already done keep their storage; readers handle both.
 #   MAX_SLICES=3 bash upstream/tica_upstream.sh 40 3 1 o1a   # quick test
 #   FORCE=1 ...                                             # redo finished slices
 #
@@ -89,6 +96,19 @@ if [[ "${LOCAL_SLURM:-0}" != "1" ]]; then
     fi
 fi
 
+case "${IMAGE_COMPRESS:-off}" in
+    off|none|0)       frame_mb=18 ;;
+    lossless)         frame_mb=16 ;;
+    q[0-9]*|q.[0-9]*) frame_mb=5 ;;
+    *) echo "ERROR: IMAGE_COMPRESS must be off, lossless or q<N> (e.g. q16), not '$IMAGE_COMPRESS'"; exit 1 ;;
+esac
+# ISIS phot2 reads the loose FITS files untarred from images.tar and cannot
+# read tile-compressed images.
+if [[ $frame_mb -ne 18 && "${PHOT_BACKEND:-isis}" != "python" ]]; then
+    echo "ERROR: IMAGE_COMPRESS=$IMAGE_COMPRESS needs PHOT_BACKEND=python (ISIS phot2 cannot read compressed images)"
+    exit 1
+fi
+
 cams=$([[ "$cam_arg" == "all" ]] && echo 1 2 3 4 || echo "$cam_arg")
 ccds=$([[ "$ccd_arg" == "all" ]] && echo 1 2 3 4 || echo "$ccd_arg")
 sectoruse=$(printf "s%04d" "$sector")
@@ -100,7 +120,7 @@ echo " Local TICA upstream processing"
 echo " Sector : $sectoruse   cams: $cams   ccds: $ccds   orbit: $orbit_arg"
 echo " DATA_DIR : $DATA_DIR"
 echo " RAW_CACHE: $RAW_CACHE"
-echo " Workers  : $NPROC   SUB_MODE=${SUB_MODE:-reference}   COMPRESS_Q=${COMPRESS_Q:-off}"
+echo " Workers  : $NPROC   SUB_MODE=${SUB_MODE:-reference}   COMPRESS_Q=${COMPRESS_Q:-off}   IMAGE_COMPRESS=${IMAGE_COMPRESS:-off}"
 echo "======================================================"
 
 for cam in $cams; do
@@ -157,7 +177,8 @@ for cam in $cams; do
                     | tee -a "$log"
             fi
 
-            # Disk guard: frames in unfinished slices x ~18 MB, plus a margin.
+            # Disk guard: frames in unfinished slices x ~18 MB (less when
+            # IMAGE_COMPRESS is set), plus a margin.
             # A slice marked done whose images.tar is gone is processed again.
             todo_frames=0
             while read -r sl n; do
@@ -166,7 +187,7 @@ for cam in $cams; do
                     todo_frames=$((todo_frames + n))
                 fi
             done < <(awk -v o="$orbit" 'NR>1 && $4==o {n[$5]++} END {for (s in n) print s, n[s]}' "$manifest")
-            need_gb=$(( todo_frames * 18 / 1024 + ${MIN_FREE_GB:-20} ))
+            need_gb=$(( todo_frames * frame_mb / 1024 + ${MIN_FREE_GB:-20} ))
             free_gb=$(free_gb_for "$DATA_DIR")
             if (( todo_frames > 0 && free_gb < need_gb )); then
                 echo "ERROR: $orbit needs ~${need_gb} GB ($todo_frames frames + ${MIN_FREE_GB:-20} GB margin)" \
@@ -174,7 +195,7 @@ for cam in $cams; do
                      "orbits and clear their slice tarballs, then rerun." | tee -a "$log"
                 exit 1
             fi
-            echo "  $orbit: ${#slices[@]} slices ($todo_frames frames to do, ~$((todo_frames * 18 / 1024)) GB;" \
+            echo "  $orbit: ${#slices[@]} slices ($todo_frames frames to do, ~$((todo_frames * frame_mb / 1024)) GB;" \
                  "${free_gb} GB free) with $NPROC workers" | tee -a "$log"
 
             force_flag=$([[ "${FORCE:-0}" == "1" ]] && echo "--force" || true)

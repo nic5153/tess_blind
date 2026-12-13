@@ -34,6 +34,8 @@ column offsets are removed and bleed/smear columns of bright stars are zeroed
 (tica_common.clean_columns; header NBADCOL/BADCOLS). conv_ keeps the ISIS sign
 (reference minus image) that complicatedplot.py flips.
 Raw downloads are deleted once the slice is written unless KEEP_RAW=1.
+IMAGE_COMPRESS=lossless or q<N> stores conv_ (and full interp_) images
+tile-compressed (tica_common.image_compress; header IMGCOMP).
 """
 import argparse
 import io
@@ -68,6 +70,7 @@ diff_box = tc.env_int("DIFF_BKG_BOX", 16)
 sky_box = tc.env_int("SKY_BOX", 64)
 col_clean = tc.env_str("COLUMN_CLEAN", "1") == "1"
 q = tc.compress_q()
+img_comp = tc.image_compress()
 keep_raw = tc.env_str("KEEP_RAW", "0") == "1"
 if mode not in ("reference", "adjacent"):
     raise SystemExit(f"ERROR: SUB_MODE must be reference or adjacent, not {mode}")
@@ -248,12 +251,16 @@ with tarfile.open(tar_tmp, "w") as tar:
         conv_hdr["COLCLEAN"] = (col_clean, "column medians removed, noisy columns zeroed")
         conv_hdr["NBADCOL"] = (len(badcols), "columns zeroed by clean_columns")
         conv_hdr["BADCOLS"] = (tc.badcols_card(badcols), "zeroed cols")
-        add_member(tar, f"conv_{f['name']}", tc.fits_bytes(diff.astype(np.float32), conv_hdr))
+        add_member(tar, f"conv_{f['name']}",
+                   tc.image_bytes(diff.astype(np.float32), conv_hdr, img_comp))
 
         interp_hdr = hdr.copy()
         interp_hdr["INTERPMD"] = (interp_mode, "full image, or header-only for WCS")
-        interp_data = f["interp"] if interp_mode == "full" else np.zeros((1, 1), np.float32)
-        add_member(tar, f"interp_{f['name']}", tc.fits_bytes(interp_data, interp_hdr))
+        if interp_mode == "full":
+            interp_bytes = tc.image_bytes(f["interp"], interp_hdr, img_comp)
+        else:
+            interp_bytes = tc.fits_bytes(np.zeros((1, 1), np.float32), interp_hdr)
+        add_member(tar, f"interp_{f['name']}", interp_bytes)
 
         sky_hdr = fits.Header()
         for key in ("STARTTJD", "MIDTJD", "ENDTJD", "QUAL_BIT"):

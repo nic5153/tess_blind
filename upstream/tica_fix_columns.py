@@ -43,14 +43,18 @@ def fix_slice(slice_dir):
             payload = src.extractfile(member).read()
             if member.name.startswith("conv_"):
                 with fits.open(io.BytesIO(payload)) as hdul:
-                    hdr = hdul[0].header.copy()
+                    hdu = tc.image_hdu(hdul)
+                    hdr = hdu.header.copy()
                     if not hdr.get("COLCLEAN", False):
-                        diff = np.array(hdul[0].data, dtype=np.float32)
+                        diff = np.array(hdu.data, dtype=np.float32)
                         bad = tc.clean_columns(diff)
                         hdr["COLCLEAN"] = (True, "column medians removed, noisy columns zeroed")
                         hdr["NBADCOL"] = (len(bad), "columns zeroed by clean_columns")
                         hdr["BADCOLS"] = (tc.badcols_card(bad), "zeroed cols")
-                        payload = tc.fits_bytes(diff, hdr)
+                        # Keep the member's storage; a quantized one is rewritten
+                        # losslessly so it is not quantized a second time.
+                        comp = hdr.pop("IMGCOMP", None)
+                        payload = tc.image_bytes(diff, hdr, "lossless" if comp else None)
                         nfix += 1
                         nbad += len(bad)
             info = tarfile.TarInfo(member.name)

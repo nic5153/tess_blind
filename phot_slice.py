@@ -188,8 +188,9 @@ bkg_rows = {n: [] for n in names}
 with tarfile.open(os.path.join(slice_dir, "images.tar"), "r") as tar:
     for name, tjd in frames:
         with fits.open(io.BytesIO(tar.extractfile(f"conv_{name}").read())) as ch:
-            conv = ch[0].data.astype(float)
-            sky_level = float(ch[0].header.get("BKGMED", 0.0))
+            hdu = tc.image_hdu(ch)  # plain or IMAGE_COMPRESS tile-compressed
+            conv = hdu.data.astype(float)
+            sky_level = float(hdu.header.get("BKGMED", 0.0))
         try:
             with fits.open(io.BytesIO(tar.extractfile(f"bkg_{name}").read())) as bh:
                 sky = tc.mesh_to_image(bh[0].data, int(bh[0].header["SKYBOX"]), conv.shape)

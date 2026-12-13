@@ -89,6 +89,9 @@ export PYTHONUNBUFFERED=1
 # INTERP_MODE=header     header | full: interp_ carries only the WCS header, or the
 #                        full registered frame (doubles disk use)
 # COMPRESS_Q=            fpack RICE quantize level for lossy test (empty = off)
+# IMAGE_COMPRESS=off     difference images in images.tar: off | lossless (bit-identical,
+#                        ~15% smaller) | q<N> (RICE at noise/N; q16 ~80% smaller, adds
+#                        1.8% of the noise in quadrature). Also --compress on run scripts.
 # RMS_QUAL_MASK=-1       QUAL_BIT bits that exclude a frame from rms_list_tica
 # KEEP_RAW=0             1 keeps downloaded FFIs (compressed .fz when COMPRESS_Q set)
 # EPSF_OVERSAMP=2        ePSF oversampling for the PSF photometry

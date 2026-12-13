@@ -107,7 +107,8 @@ def main():
                         f_obj = tar.extractfile(target_fits)
                         if f_obj:
                             with fits.open(f_obj) as hdul:
-                                d = hdul[0].data
+                                # HDU 1 when stored tile-compressed (IMAGE_COMPRESS)
+                                d = hdul[1].data if hdul[0].data is None and len(hdul) > 1 else hdul[0].data
                                 avg += d
                                 square += d**2
                                 N += 1
