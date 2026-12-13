@@ -162,27 +162,48 @@ if [[ $dry_run -eq 1 ]]; then
     exit 0
 fi
 
+# This orbit's days for a CCD: its daily RMS images plus the frame dates.
+orbit_days() {
+    local cam=$1 ccd=$2
+    {
+        find "$sdir/cam${cam}_ccd${ccd}/$orbit" -maxdepth 1 -name 'rms_day_*.fits' -printf '%f\n' 2>/dev/null \
+            | sed -E 's/rms_day_([0-9]+)\.fits/\1/'
+        cat "$base/cam${cam}-ccd${ccd}/$orbit"/slice*/dates 2>/dev/null | awk 'NF >= 2 {print int($2)}'
+    } | sort -u
+}
+
 # Which phot.data lists this orbit's candidates: the copy saved in
-# results/<orbit>/ if the orbit finished, else the current one, provided every
-# light curve it names is for one of this orbit's days.
+# results/<orbit>/ if the orbit finished, else the current one. Every light
+# curve it names must be for one of this orbit's days. A list naming only
+# other orbits' days is a stale copy (before 2026-12-13 a CCD whose source
+# step failed kept the previous orbit's phot.data, and save_orbit_results.sh
+# saved it under this orbit): its light curves belong to that other orbit and
+# stay where they are. A list mixing both is refused.
 photdata_for() {
     local cam=$1 ccd=$2
     local saved="$sdir/results/$orbit/phot.data.cam${cam}_ccd${ccd}"
     local current="$sdir/cam${cam}_ccd${ccd}/phot.data"
+    local pf days n_in n_out
     if [[ -s "$saved" ]]; then
-        echo "$saved"
-        return
+        pf=$saved
+    elif [[ -s "$current" ]]; then
+        pf=$current
+    else
+        return 0
     fi
-    [[ -s "$current" ]] || return 0
-    local days
-    days=$(find "$sdir/cam${cam}_ccd${ccd}/$orbit" -maxdepth 1 -name 'rms_day_*.fits' -printf '%f\n' 2>/dev/null \
-        | sed -E 's/rms_day_([0-9]+)\.fits/\1/' | sort -u)
-    if awk '{print $5}' "$current" | sed -nE 's/.*_day_([0-9]+)_.*/\1/p' | sort -u \
-        | grep -vxF -f <(printf '%s\n' "$days") > /dev/null; then
-        echo "ERROR: $current lists candidates from days outside $orbit; not touching its light curves" >&2
+    days=$(orbit_days "$cam" "$ccd")
+    read -r n_in n_out < <(awk '{print $5}' "$pf" | sed -nE 's/.*_day_([0-9]+)_.*/\1/p' \
+        | awk -v days="$days" 'BEGIN {n = split(days, d, "\n"); for (i = 1; i <= n; i++) ok[d[i]] = 1}
+                               {if ($1 in ok) a++; else b++} END {print a + 0, b + 0}')
+    if (( n_out == 0 )); then
+        echo "$pf"
+    elif (( n_in == 0 )); then
+        echo "  NOTE: cam${cam}_ccd${ccd}: $pf lists only other orbits' candidates ($n_out light curves," >&2
+        echo "        a stale copy); those light curves are left where they are." >&2
+    else
+        echo "ERROR: $pf lists $n_in candidates from $orbit and $n_out from other days; not touching its light curves" >&2
         return 1
     fi
-    echo "$current"
 }
 
 # Light curves named in other orbits' saved candidate lists for this CCD. Two
@@ -200,8 +221,11 @@ other_orbit_lcs() {
 declare -A photdata
 shared_total=0
 for camccd in "${camccds[@]}"; do
-    photdata[$camccd]=$(photdata_for "${camccd%%:*}" "${camccd##*:}")
-    pf=${photdata[$camccd]}
+    if ! pf=$(photdata_for "${camccd%%:*}" "${camccd##*:}"); then
+        echo "Nothing was moved." >&2
+        exit 1
+    fi
+    photdata[$camccd]=$pf
     [[ -n "$pf" ]] || continue
     shared=$(comm -12 <(awk '{print $5}' "$pf" | sort -u) \
                       <(other_orbit_lcs "${camccd%%:*}" "${camccd##*:}" | sort -u))

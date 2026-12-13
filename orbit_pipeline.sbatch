@@ -209,6 +209,18 @@ for camccd in "${available_camccds[@]}"; do
         echo "  WARNING: missing/empty $local_camccd/phot.data; skipping cam${cam}_ccd${ccd}"
         continue
     fi
+    # rms_source.py rewrites phot.data from this orbit's RMS catalogs; if the
+    # source step failed (e.g. no RMS images), the file is still the previous
+    # orbit's and must not be measured or saved as this orbit's.
+    stale=$(awk '{print $5}' "$local_camccd/phot.data" | sed -nE 's/.*_day_([0-9]+)_.*/\1/p' | sort -u \
+        | grep -vxF -f <(find "$local_camccd/$orbit" -maxdepth 1 -name 'rms_day_*.fits' -printf '%f\n' 2>/dev/null \
+                         | sed -E 's/rms_day_([0-9]+)\.fits/\1/') || true)
+    if [[ -n "$stale" ]]; then
+        stale=${stale//$'\n'/ }
+        echo "  WARNING: $local_camccd/phot.data names days without a $orbit RMS image (${stale:0:80});"
+        echo "           the source step did not refresh it (see the source log); skipping cam${cam}_ccd${ccd}"
+        continue
+    fi
 
     echo "  Preparing cam${cam}_ccd${ccd} $orbit"
     cp "$local_camccd/phot.data" "$orbit_dir/phot.data"
