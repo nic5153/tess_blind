@@ -5,7 +5,7 @@
 #
 # Usage:
 #   bash run_sector_hpcc.sh --sector N [--cam C] [--ccd D] [--orbit O] [--parallel P]
-#                           [--compress MODE] [--dry-run]
+#                           [--compress MODE] [--after JOBID] [--dry-run]
 #
 #   --sector N    TESS sector (required)
 #   --cam C       camera 1-4, or a comma list like 1,3   (default: all cameras)
@@ -15,12 +15,15 @@
 #   --compress M  difference-image storage: off (default), lossless
 #                 (bit-identical, ~15% smaller) or q<N>, e.g. q16 (~80% smaller,
 #                 adds 1.8% of the noise in quadrature); sets IMAGE_COMPRESS
+#   --after JOBID start only after that job has ended, e.g. the last
+#                 orbit_pipeline job of the sector before (queue sectors)
 #   --dry-run     print the sbatch commands without submitting
 #
 # Examples:
 #   bash run_sector_hpcc.sh --sector 102                    # whole sector
 #   bash run_sector_hpcc.sh --sector 102 --cam 3 --ccd 3    # one CCD
 #   bash run_sector_hpcc.sh --sector 102 --cam 3            # all CCDs of camera 3
+#   bash run_sector_hpcc.sh --sector 103 --after 12345678   # queue behind job 12345678
 #
 # Each orbit_pipeline waits for its upstream jobs (afterany: CCDs whose upstream
 # failed are skipped or left unpurged), and each half-orbit's upstream waits for
@@ -32,10 +35,10 @@
 set -eo pipefail
 
 usage() {
-    sed -n '2,29p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,33p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
-sector="" cams="1,2,3,4" ccds="1,2,3,4" orbits="o1a,o1b,o2a,o2b" parallel=4 dry_run=0
+sector="" cams="1,2,3,4" ccds="1,2,3,4" orbits="o1a,o1b,o2a,o2b" parallel=4 dry_run=0 after=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --sector)     sector=$2; shift 2 ;;
@@ -51,6 +54,9 @@ while [[ $# -gt 0 ]]; do
         --compress)   [[ $# -ge 2 ]] || { echo "ERROR: --compress needs off, lossless or q<N>"; exit 1; }
                       export IMAGE_COMPRESS=$2; shift 2 ;;
         --compress=*) export IMAGE_COMPRESS=${1#*=}; shift ;;
+        --after)      [[ $# -ge 2 ]] || { echo "ERROR: --after needs a job id"; exit 1; }
+                      after=$2; shift 2 ;;
+        --after=*)    after=${1#*=}; shift ;;
         --dry-run)    dry_run=1; shift ;;
         -h|--help)    usage; exit 0 ;;
         *) echo "ERROR: unknown option '$1'"; echo; usage; exit 1 ;;
@@ -62,6 +68,9 @@ if [[ ! "$sector" =~ ^[0-9]+$ ]]; then
 fi
 if [[ ! "$parallel" =~ ^[0-9]+$ || "$parallel" -lt 1 ]]; then
     echo "ERROR: --parallel must be a positive number"; exit 1
+fi
+if [[ -n "$after" && ! "$after" =~ ^[0-9]+$ ]]; then
+    echo "ERROR: --after takes a SLURM job id (a number)"; exit 1
 fi
 if [[ ! "${IMAGE_COMPRESS:-off}" =~ ^(off|none|0|lossless|q[0-9]*\.?[0-9]+)$ ]]; then
     echo "ERROR: --compress takes off, lossless or q<N> such as q16 (got '$IMAGE_COMPRESS')"; exit 1
@@ -103,6 +112,13 @@ for pair in "$DATA_DIR:$TESS_SCRATCH" "$RAW_CACHE:$TESS_SCRATCH" "$WORK_DIR:$TES
     fi
 done
 
+# sbatch refuses a dependency on a job Slurm no longer remembers; say so plainly.
+if [[ -n "$after" && $dry_run -eq 0 ]] && ! scontrol show job "$after" >/dev/null 2>&1; then
+    echo "ERROR: Slurm does not know job $after (finished a while ago, or a typo)."
+    echo "       If it is done, run again without --after. Nothing was submitted."
+    exit 1
+fi
+
 submit() {  # print in dry-run mode, otherwise run sbatch and return the job id
     if [[ $dry_run -eq 1 ]]; then
         echo "sbatch $*" >&2
@@ -115,9 +131,10 @@ submit() {  # print in dry-run mode, otherwise run sbatch and return the job id
 echo "Sector $sector: ${#tasks[@]} CCD(s) [${labels[*]}], half-orbits ${orbits//,/ }, $parallel at a time"
 echo "  DATA_DIR=$DATA_DIR  (temporary: images, downloads)"
 echo "  WORK_DIR=$WORK_DIR  (results)  PURGE_IMAGES=$PURGE_IMAGES  IMAGE_COMPRESS=${IMAGE_COMPRESS:-off}"
+[[ -n "$after" ]] && echo "  starts after job $after has ended"
 [[ $dry_run -eq 1 ]] || mkdir -p "$LOG_DIR" "$WORK_DIR"
 
-prev=""
+prev="$after"
 for orbit in ${orbits//,/ }; do
     up=$(submit --parsable --array="$array" ${prev:+--dependency=afterany:$prev} \
         --output="$LOG_DIR/%x.o%A_%a" --error="$LOG_DIR/%x.e%A_%a" \
